@@ -56,6 +56,7 @@
     modelsLoaded: false,
     modelsLoading: false,
     selectedModel: "",
+    modelManuallyChosen: false,
     webSearch: true,
     threads: [],
     searchQuery: "",
@@ -794,6 +795,7 @@
     state.activeThreadId = "";
     state.activeThread = null;
     state.messages = [];
+    state.modelManuallyChosen = false;
     updateHeaderTitle("New Thread");
     setSelectedModel(state.defaultModel || state.qaModel || state.selectedModel);
     syncUrlToThread("");
@@ -1011,6 +1013,7 @@
   const selectModelFromMenu = async (modelId) => {
     const clean = String(modelId || "").trim();
     if (!clean) return;
+    state.modelManuallyChosen = true;
     setSelectedModel(clean);
     if (!state.pinnedModels.includes(clean)) {
       state.pinnedModels = [clean, ...state.pinnedModels].slice(0, 24);
@@ -1075,6 +1078,7 @@
       const optBtn = document.createElement("button");
       optBtn.type = "button";
       optBtn.className = "tailor-asst-model-option";
+      optBtn.dataset.selectModel = m;
       const tags = [];
       if (m === state.qaModel) tags.push("Quick Answer");
       if (m === state.defaultModel && m !== state.qaModel) tags.push("Default");
@@ -1670,14 +1674,20 @@
   /* React live when user configures or updates AI settings in modal */
   window.addEventListener("tailor:ai-status-changed", (e) => {
     const d = e.detail || {};
+    const prevDefault = state.defaultModel || state.qaModel;
     state.aiReady = Boolean(d.ready);
     state.qaModel = d.model || state.qaModel;
     state.defaultModel = d.assistant_model || d.model || state.defaultModel;
+    const nextDefault = state.defaultModel || state.qaModel;
     if (Array.isArray(d.assistant_models)) {
       state.pinnedModels = d.assistant_models;
     }
-    if (!state.selectedModel || !state.activeThreadId) {
-      setSelectedModel(state.defaultModel || state.qaModel);
+    if (
+      !state.selectedModel ||
+      state.selectedModel === "Model" ||
+      (!state.activeThreadId && (!state.modelManuallyChosen || prevDefault !== nextDefault))
+    ) {
+      setSelectedModel(nextDefault);
     }
     state.modelsLoaded = false;
     syncViewVisibility();

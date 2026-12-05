@@ -498,7 +498,11 @@ def _iter_completion_round(
                             fn = tc.get("function")
                             if isinstance(fn, dict):
                                 if fn.get("name"):
-                                    slot["name"] += str(fn["name"])
+                                    fn_name_part = str(fn["name"])
+                                    if not slot["name"]:
+                                        slot["name"] = fn_name_part
+                                    elif fn_name_part != slot["name"]:
+                                        slot["name"] += fn_name_part
                                 if fn.get("arguments"):
                                     slot["arguments"] += str(fn["arguments"])
                     elif isinstance(delta.get("function_call"), dict):
@@ -579,7 +583,7 @@ def _build_assistant_llm_messages(
             "Guidelines:\n"
             "- Call `web_search` whenever up-to-date facts, documentation, APIs, prices, releases, or source verification would improve accuracy. You may issue multiple focused search queries.\n"
             "- For pure coding, math, creative writing, or follow-up questions already answered by prior context, answer directly without unnecessary searches.\n"
-            "- When using information from search results, cite sources inline using bracketed numbers like [1] or Markdown links `[Source Title](URL)`. Never fabricate URLs.\n"
+            "- When using information from search results, cite sources inline using ONLY their bracketed reference numbers like [1] or [1][2] (do not write raw URLs or named Markdown links for search citations). Never fabricate URLs or citation numbers.\n"
             "- Format code in fenced Markdown blocks with language tags (e.g. ```python)."
         )
     else:

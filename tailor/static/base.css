@@ -4569,6 +4569,19 @@ html[data-tailor-flavor="latte"] .tailor-pr-ins {
 .tailor-pr-hunk.is-reverted .tailor-pr-ins {
   display: none;
 }
+.tailor-pr-reverted-ins {
+  display: inline-block;
+  font-size: 0.78em;
+  line-height: 1;
+  padding: 1px 3px;
+  margin: 0 1px;
+  color: var(--tailor-muted);
+  background: rgba(255, 179, 25, 0.12);
+  border-bottom: 1px dashed rgba(255, 179, 25, 0.55);
+  border-radius: 3px;
+  user-select: none;
+  -webkit-user-select: none;
+}
 
 /* Output Toolbar Controls */
 .tailor-pr-status {

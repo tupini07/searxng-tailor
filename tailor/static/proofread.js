@@ -327,8 +327,7 @@
     }
 
     // Group adjacent non-equal ops into unified hunks
-    const segments = [];
-    let hunkIndex = 0;
+    const rawSegments = [];
     let idx = 0;
     while (idx < ops.length) {
       if (ops[idx].type === "eq") {
@@ -337,7 +336,7 @@
           eqText += ops[idx].text;
           idx++;
         }
-        segments.push({ kind: "eq", text: eqText });
+        rawSegments.push({ kind: "eq", text: eqText });
       } else {
         let delText = "";
         let insText = "";
@@ -347,15 +346,109 @@
           idx++;
         }
         if (delText === insText) {
-          if (delText) segments.push({ kind: "eq", text: delText });
+          if (delText) rawSegments.push({ kind: "eq", text: delText });
         } else {
-          segments.push({
+          rawSegments.push({
             kind: "hunk",
-            id: hunkIndex++,
             delText: delText,
             insText: insText,
           });
         }
+      }
+    }
+
+    // Coalesce split word/phrase hunks separated only by horizontal spaces
+    // (e.g. "alot" -> "a lot", "web site" -> "website", "assumes" -> "assume that")
+    const WORD_CHAR_RE = /[A-Za-z0-9\u00C0-\u024F]/;
+    const END_PUNCT_RE = /[,.;:!?]$/;
+    let mergedChanged = true;
+    while (mergedChanged) {
+      mergedChanged = false;
+      for (let i = 0; i + 2 < rawSegments.length; i++) {
+        const left = rawSegments[i];
+        const mid = rawSegments[i + 1];
+        const right = rawSegments[i + 2];
+        if (
+          left.kind === "hunk" &&
+          mid.kind === "eq" &&
+          /^[ \t]+$/.test(mid.text) &&
+          right.kind === "hunk"
+        ) {
+          const hasPureSide =
+            !left.delText || !left.insText || !right.delText || !right.insText;
+          const leftHasWord = WORD_CHAR_RE.test(left.delText + left.insText);
+          const rightHasWord = WORD_CHAR_RE.test(right.delText + right.insText);
+          const leftEndsClause =
+            END_PUNCT_RE.test(left.delText.trim()) ||
+            END_PUNCT_RE.test(left.insText.trim());
+          if (hasPureSide && leftHasWord && rightHasWord && !leftEndsClause) {
+            rawSegments.splice(i, 3, {
+              kind: "hunk",
+              delText: left.delText + mid.text + right.delText,
+              insText: left.insText + mid.text + right.insText,
+            });
+            mergedChanged = true;
+            break;
+          }
+        }
+      }
+    }
+
+    // Move common leading/trailing whitespace shared by delText & insText into adjacent eq segments
+    const trimmedSegments = [];
+    for (let i = 0; i < rawSegments.length; i++) {
+      const seg = rawSegments[i];
+      if (seg.kind !== "hunk") {
+        trimmedSegments.push(seg);
+        continue;
+      }
+      let d = seg.delText;
+      let s = seg.insText;
+      let leadEq = "";
+      let trailEq = "";
+      while (d.length > 0 && s.length > 0 && d[0] === s[0] && /\s/.test(d[0])) {
+        leadEq += d[0];
+        d = d.slice(1);
+        s = s.slice(1);
+      }
+      while (
+        d.length > 0 &&
+        s.length > 0 &&
+        d[d.length - 1] === s[s.length - 1] &&
+        /\s/.test(d[d.length - 1])
+      ) {
+        trailEq = d[d.length - 1] + trailEq;
+        d = d.slice(0, -1);
+        s = s.slice(0, -1);
+      }
+      if (leadEq) trimmedSegments.push({ kind: "eq", text: leadEq });
+      if (d === s) {
+        if (d) trimmedSegments.push({ kind: "eq", text: d });
+      } else {
+        trimmedSegments.push({ kind: "hunk", delText: d, insText: s });
+      }
+      if (trailEq) trimmedSegments.push({ kind: "eq", text: trailEq });
+    }
+
+    // Merge consecutive eq segments and assign final hunk IDs
+    const segments = [];
+    let hunkIndex = 0;
+    for (let i = 0; i < trimmedSegments.length; i++) {
+      const seg = trimmedSegments[i];
+      if (seg.kind === "eq") {
+        if (!seg.text) continue;
+        if (segments.length && segments[segments.length - 1].kind === "eq") {
+          segments[segments.length - 1].text += seg.text;
+        } else {
+          segments.push({ kind: "eq", text: seg.text });
+        }
+      } else {
+        segments.push({
+          kind: "hunk",
+          id: hunkIndex++,
+          delText: seg.delText,
+          insText: seg.insText,
+        });
       }
     }
     return segments;
@@ -779,12 +872,28 @@
           title +
           '">';
         if (seg.delText) {
-          html +=
-            '<del class="tailor-pr-del">' + escapeHtml(seg.delText) + "</del>";
+          const delMatch = seg.delText.match(/^([ \t]*)([\s\S]*?)([ \t]*)$/);
+          const delCore = delMatch ? delMatch[2] : seg.delText;
+          if (delCore) {
+            if (reverted && delMatch[1]) html += escapeHtml(delMatch[1]);
+            html += '<del class="tailor-pr-del">' + escapeHtml(delCore) + "</del>";
+            if (reverted && delMatch[3]) html += escapeHtml(delMatch[3]);
+          } else {
+            html += '<del class="tailor-pr-del">' + escapeHtml(seg.delText) + "</del>";
+          }
+        } else if (reverted && seg.insText) {
+          html += '<span class="tailor-pr-reverted-ins" aria-hidden="true">↶</span>';
         }
-        if (seg.insText) {
-          html +=
-            '<ins class="tailor-pr-ins">' + escapeHtml(seg.insText) + "</ins>";
+        if (seg.insText && !reverted) {
+          const insMatch = seg.insText.match(/^([ \t]*)([\s\S]*?)([ \t]*)$/);
+          const insCore = insMatch ? insMatch[2] : seg.insText;
+          if (insCore) {
+            if (insMatch[1]) html += escapeHtml(insMatch[1]);
+            html += '<ins class="tailor-pr-ins">' + escapeHtml(insCore) + "</ins>";
+            if (insMatch[3]) html += escapeHtml(insMatch[3]);
+          } else {
+            html += '<ins class="tailor-pr-ins">' + escapeHtml(seg.insText) + "</ins>";
+          }
         }
         html += "</span>";
       }
