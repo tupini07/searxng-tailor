@@ -19,7 +19,9 @@ if t.TYPE_CHECKING:
     from searx.result_types import Result
     from searx.search import SearchWithPlugins
 
-RULES_PATH = os.environ.get("TAILOR_DOMAINS_PATH", "/etc/searxng/domain_rules.json")
+RULES_PATH = os.environ.get("SEARXNG_TAILOR_DOMAIN_RULES") or os.environ.get(
+    "TAILOR_DOMAINS_PATH", "/etc/searxng/domain_rules.json"
+)
 DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 
 _LOCK = threading.Lock()

@@ -1,0 +1,602 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Quick Answer (AI) plugin for SearXNG — streams grounded LLM answers with inline citations."""
+
+from datetime import datetime, timezone
+import ipaddress
+import json
+import os
+import socket
+import ssl
+import threading
+import time
+import typing as t
+import urllib.error
+import urllib.request
+from urllib.parse import urlparse, urlunparse
+
+import flask
+from flask_babel import gettext
+
+from searx.plugins import Plugin, PluginInfo
+
+if t.TYPE_CHECKING:
+    from searx.extended_types import SXNG_Request
+    from searx.plugins import PluginCfg
+
+AI_CONFIG_PATH = os.environ.get("SEARXNG_TAILOR_AI_CONFIG") or os.environ.get(
+    "TAILOR_AI_CONFIG", "/etc/searxng/ai_config.json"
+)
+ENV_BASE_URL = (os.environ.get("SEARXNG_TAILOR_AI_BASE_URL") or "").strip()
+ENV_API_KEY = (os.environ.get("SEARXNG_TAILOR_AI_API_KEY") or "").strip()
+ENV_MODEL = (os.environ.get("SEARXNG_TAILOR_AI_MODEL") or "").strip()
+ALLOW_PRIVATE_URLS = os.environ.get("SEARXNG_TAILOR_AI_ALLOW_PRIVATE_URLS", "false").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+
+DEFAULT_MAX_RESULTS = 8
+MAX_ALLOWED_RESULTS = 12
+REQUEST_TIMEOUT_SECONDS = 45
+
+_FILE_LOCK = threading.Lock()
+_BLOCKED_METADATA_HOSTS = frozenset(
+    {
+        "169.254.169.254",
+        "100.100.100.200",
+        "metadata.google.internal",
+        "metadata",
+    }
+)
+
+
+def _mask_key(key: str) -> str:
+    k = (key or "").strip()
+    if not k:
+        return ""
+    if len(k) <= 8:
+        return "••••••••"
+    return f"{k[:4]}…{k[-4:]}"
+
+
+def _clean_cfg(raw: dict[str, t.Any] | None) -> dict[str, t.Any]:
+    d = raw if isinstance(raw, dict) else {}
+    try:
+        max_res = int(d.get("max_results", DEFAULT_MAX_RESULTS))
+    except (TypeError, ValueError):
+        max_res = DEFAULT_MAX_RESULTS
+    max_res = max(3, min(MAX_ALLOWED_RESULTS, max_res))
+    return {
+        "base_url": str(d.get("base_url") or "").strip(),
+        "api_key": str(d.get("api_key") or "").strip(),
+        "model": str(d.get("model") or "").strip(),
+        "auto_question": bool(d.get("auto_question", True)),
+        "max_results": max_res,
+    }
+
+
+def _load_instance_cfg() -> dict[str, t.Any]:
+    file_data: dict[str, t.Any] = {}
+    with _FILE_LOCK:
+        try:
+            with open(AI_CONFIG_PATH, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                file_data = loaded
+        except FileNotFoundError:
+            pass
+        except Exception:
+            pass
+    cleaned = _clean_cfg(file_data)
+    if not cleaned["base_url"] and ENV_BASE_URL:
+        cleaned["base_url"] = ENV_BASE_URL
+    if not cleaned["api_key"] and ENV_API_KEY:
+        cleaned["api_key"] = ENV_API_KEY
+    if not cleaned["model"] and ENV_MODEL:
+        cleaned["model"] = ENV_MODEL
+    return cleaned
+
+
+def _save_instance_cfg(cfg: dict[str, t.Any]) -> dict[str, t.Any]:
+    cleaned = _clean_cfg(cfg)
+    parent = os.path.dirname(AI_CONFIG_PATH)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = AI_CONFIG_PATH + ".tmp"
+    with _FILE_LOCK:
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cleaned, f, indent=2)
+            f.write("\n")
+        os.replace(tmp_path, AI_CONFIG_PATH)
+    return cleaned
+
+
+def _resolve_server_cfg(app: "flask.Flask") -> tuple[dict[str, t.Any], str, dict[str, t.Any] | None]:
+    """Return (effective_cfg, scope, user_dict)."""
+    inst = _load_instance_cfg()
+    has_accounts = "tailor_account_status" in app.view_functions
+    user = getattr(flask.g, "tailor_user", None) if flask.has_request_context() else None
+
+    if user is not None:
+        u_raw = user.get("ai") if isinstance(user.get("ai"), dict) else {}
+        u_cfg = _clean_cfg(u_raw)
+        merged = {
+            "base_url": u_cfg["base_url"] or inst["base_url"],
+            "api_key": u_cfg["api_key"] or inst["api_key"],
+            "model": u_cfg["model"] or inst["model"],
+            "auto_question": u_raw.get("auto_question", inst["auto_question"])
+            if "auto_question" in u_raw
+            else inst["auto_question"],
+            "max_results": u_cfg["max_results"] if "max_results" in u_raw else inst["max_results"],
+        }
+        return merged, "account", user
+
+    if has_accounts:
+        return inst, "browser", None
+    return inst, "instance", None
+
+
+def _build_chat_completions_url(base_url: str, *, allow_private: bool) -> str:
+    raw = (base_url or "").strip()
+    if not raw:
+        raise ValueError("Missing endpoint URL")
+
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError("Endpoint URL must start with https:// or http://")
+    if not allow_private and scheme != "https":
+        raise ValueError("Sign in to use non-HTTPS endpoints, or use an https:// URL")
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("Invalid endpoint hostname")
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError("Blocked endpoint address")
+
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if scheme == "https" else 80), type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError(f"Could not resolve host '{host}'") from exc
+
+    for info in infos:
+        addr_str = info[4][0].split("%")[0]
+        try:
+            ip = ipaddress.ip_address(addr_str)
+        except ValueError:
+            continue
+        if ip.is_link_local or str(ip) in _BLOCKED_METADATA_HOSTS:
+            raise ValueError("Link-local and metadata addresses are not allowed")
+        if not allow_private and (ip.is_private or ip.is_loopback or ip.is_reserved or ip.is_multicast):
+            raise ValueError("Private/local network endpoints require signing in or server configuration")
+
+    path = parsed.path or ""
+    if path.rstrip("/").endswith("/chat/completions"):
+        final_path = path
+    elif path in ("", "/"):
+        final_path = "/v1/chat/completions"
+    else:
+        final_path = path.rstrip("/") + "/chat/completions"
+
+    return urlunparse((scheme, parsed.netloc, final_path, parsed.params, parsed.query, ""))
+
+
+def _extract_upstream_error(body_bytes: bytes, status: int) -> str:
+    text = body_bytes.decode("utf-8", errors="replace").strip()
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            err = obj.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                return f"HTTP {status}: {err['message']}"
+            if isinstance(err, str) and err:
+                return f"HTTP {status}: {err}"
+            if obj.get("message"):
+                return f"HTTP {status}: {obj['message']}"
+    except Exception:
+        pass
+    snippet = text[:240] if text else "Upstream error"
+    return f"HTTP {status}: {snippet}"
+
+
+def _extract_delta_text(obj: dict[str, t.Any]) -> str:
+    choices = obj.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    delta = first.get("delta")
+    if isinstance(delta, dict):
+        content = delta.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts = []
+            for item in content:
+                if isinstance(item, dict) and item.get("type") in ("text", "output_text", None):
+                    if isinstance(item.get("text"), str):
+                        parts.append(item["text"])
+            return "".join(parts)
+    message = first.get("message")
+    if isinstance(message, dict) and isinstance(message.get("content"), str):
+        return message["content"]
+    return ""
+
+
+def _build_messages(query: str, sources: list[dict[str, str]]) -> list[dict[str, str]]:
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    system_prompt = (
+        f"You are Quick Answer, a concise, accurate search assistant. Today's date (UTC) is {today}.\n"
+        "Answer the user's query directly using the numbered web search results provided.\n"
+        "Rules:\n"
+        "- Lead with the direct answer in 1–3 short paragraphs or clean Markdown bullet points.\n"
+        "- Cite supporting search results inline using bracketed numbers like [1] or [2][4] right after the relevant claim.\n"
+        "- Never invent citations or URLs outside the numbered results.\n"
+        "- Use fenced code blocks for code/commands when helpful.\n"
+        "- Do not add a 'Sources:' bibliography at the end (the UI renders clickable source chips automatically).\n"
+        "- If the search results are insufficient or conflicting, state that briefly."
+    )
+
+    if sources:
+        ctx_blocks = []
+        for idx, src in enumerate(sources, start=1):
+            line = f"[{idx}] {src['title']}\nURL: {src['url']}"
+            if src.get("published"):
+                line += f"\nPublished: {src['published']}"
+            if src.get("snippet"):
+                line += f"\nSnippet: {src['snippet']}"
+            ctx_blocks.append(line)
+        user_prompt = f"Query: {query}\n\nSearch Results:\n\n" + "\n\n".join(ctx_blocks)
+    else:
+        user_prompt = f"Query: {query}\n\n(No web search snippets were returned; answer concisely from general knowledge and note if live verification is needed.)"
+
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+
+
+def _sanitize_sources(raw_results: t.Any, limit: int) -> list[dict[str, str]]:
+    if not isinstance(raw_results, list):
+        return []
+    out: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    for item in raw_results:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not url.startswith(("http://", "https://")) or not title or url in seen_urls:
+            continue
+        seen_urls.add(url)
+        domain = (urlparse(url).hostname or "").lower()
+        if domain.startswith("www."):
+            domain = domain[4:]
+        out.append(
+            {
+                "title": title[:220],
+                "url": url[:1000],
+                "domain": domain[:120],
+                "snippet": str(item.get("snippet") or "").strip()[:600],
+                "published": str(item.get("published") or "").strip()[:64],
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _require_csrf() -> bool:
+    return flask.request.headers.get("X-Tailor-AI") == "1"
+
+
+def _build_headers(url: str, api_key: str) -> dict[str, str]:
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream, application/json",
+        "User-Agent": "SearXNG-Tailor/0.1",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+        host = (urlparse(url).hostname or "").lower()
+        if "azure.com" in host:
+            headers["api-key"] = api_key
+    return headers
+
+
+def _sse_pack(payload: dict[str, t.Any]) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+class SXNGPlugin(Plugin):
+    """Stream grounded OpenAI-compatible Quick Answers on `?` queries or button click."""
+
+    id = "tailor_ai"
+
+    def __init__(self, plg_cfg: "PluginCfg") -> None:
+        super().__init__(plg_cfg)
+        self.info = PluginInfo(
+            id=self.id,
+            name=gettext("Tailor Quick Answer (AI)"),
+            description=gettext("Stream cited LLM answers when ending a query with '?' or clicking Quick Answer"),
+            preference_section="general",
+        )
+
+    def init(self, app: "flask.Flask") -> bool:
+        if "tailor_ai_config" in app.view_functions:
+            return True
+
+        @app.route("/tailor/ai/config", methods=["GET"], endpoint="tailor_ai_config")
+        def tailor_ai_config():
+            cfg, scope, user = _resolve_server_cfg(app)
+            configured = bool(cfg["base_url"] and cfg["model"])
+            resp = flask.jsonify(
+                {
+                    "scope": scope,
+                    "username": user["username"] if user else None,
+                    "configured": configured,
+                    "base_url": cfg["base_url"],
+                    "model": cfg["model"],
+                    "has_api_key": bool(cfg["api_key"]),
+                    "api_key_hint": _mask_key(cfg["api_key"]),
+                    "auto_question": bool(cfg["auto_question"]),
+                    "max_results": int(cfg["max_results"]),
+                }
+            )
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+
+        @app.route("/tailor/ai/config", methods=["POST"], endpoint="tailor_ai_config_save")
+        def tailor_ai_config_save():
+            if not _require_csrf():
+                return flask.jsonify({"error": "Missing security header"}), 403
+            data = flask.request.get_json(silent=True) or {}
+            current, scope, user = _resolve_server_cfg(app)
+
+            if scope == "browser":
+                return (
+                    flask.jsonify(
+                        {
+                            "error": "Sign in first to sync AI settings on the server, or save locally in this browser.",
+                            "scope": "browser",
+                        }
+                    ),
+                    401,
+                )
+
+            if data.get("clear"):
+                updated = _clean_cfg({})
+            else:
+                base_url = str(data.get("base_url") or "").strip()
+                model = str(data.get("model") or "").strip()
+                raw_key = str(data.get("api_key") or "").strip()
+                clear_key = bool(data.get("clear_api_key"))
+                api_key = "" if clear_key else (raw_key if raw_key else current["api_key"])
+
+                if base_url:
+                    try:
+                        _build_chat_completions_url(base_url, allow_private=True)
+                    except ValueError as exc:
+                        return flask.jsonify({"error": str(exc)}), 400
+
+                updated = _clean_cfg(
+                    {
+                        "base_url": base_url,
+                        "api_key": api_key,
+                        "model": model,
+                        "auto_question": data.get("auto_question", current["auto_question"]),
+                        "max_results": data.get("max_results", current["max_results"]),
+                    }
+                )
+
+            if scope == "account" and user is not None:
+                from searx.plugins.tailor import accounts as tailor_accounts
+
+                tailor_accounts.save_user_ai(user["id"], updated)
+            else:
+                _save_instance_cfg(updated)
+
+            resp = flask.jsonify(
+                {
+                    "ok": True,
+                    "scope": scope,
+                    "configured": bool(updated["base_url"] and updated["model"]),
+                    "base_url": updated["base_url"],
+                    "model": updated["model"],
+                    "has_api_key": bool(updated["api_key"]),
+                    "api_key_hint": _mask_key(updated["api_key"]),
+                    "auto_question": bool(updated["auto_question"]),
+                    "max_results": int(updated["max_results"]),
+                }
+            )
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+
+        def _resolve_runtime_credentials(data: dict[str, t.Any]) -> tuple[str, str, str, int, bool]:
+            """Return (endpoint_url, api_key, model, max_results, allow_private)."""
+            server_cfg, scope, _ = _resolve_server_cfg(app)
+            client_cfg = data.get("client_config") if isinstance(data.get("client_config"), dict) else {}
+
+            base_url = str(client_cfg.get("base_url") or "").strip() or server_cfg["base_url"]
+            model = str(client_cfg.get("model") or "").strip() or server_cfg["model"]
+            api_key = str(client_cfg.get("api_key") or "").strip() or server_cfg["api_key"]
+            max_results = server_cfg["max_results"]
+            if "max_results" in client_cfg:
+                try:
+                    max_results = max(3, min(MAX_ALLOWED_RESULTS, int(client_cfg["max_results"])))
+                except (TypeError, ValueError):
+                    pass
+
+            if not base_url or not model:
+                raise ValueError("Configure your OpenAI-compatible Endpoint URL and Model first.")
+
+            allow_private = ALLOW_PRIVATE_URLS or scope in ("account", "instance")
+            endpoint_url = _build_chat_completions_url(base_url, allow_private=allow_private)
+            return endpoint_url, api_key, model, max_results, allow_private
+
+        @app.route("/tailor/ai/test", methods=["POST"], endpoint="tailor_ai_test")
+        def tailor_ai_test():
+            if not _require_csrf():
+                return flask.jsonify({"error": "Missing security header"}), 403
+            data = flask.request.get_json(silent=True) or {}
+            t0 = time.monotonic()
+            try:
+                endpoint_url, api_key, model, _, _ = _resolve_runtime_credentials(data)
+            except ValueError as exc:
+                return flask.jsonify({"error": str(exc)}), 400
+
+            body = json.dumps(
+                {
+                    "model": model,
+                    "messages": [{"role": "user", "content": "Reply with OK."}],
+                    "max_completion_tokens": 16,
+                    "stream": False,
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                endpoint_url,
+                data=body,
+                headers=_build_headers(endpoint_url, api_key),
+                method="POST",
+            )
+            ctx = ssl.create_default_context()
+            try:
+                with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
+                    raw = resp.read(65536)
+            except urllib.error.HTTPError as exc:
+                # Retry without max_completion_tokens for older OpenAI-compatible servers
+                if exc.code == 400:
+                    fallback_body = json.dumps(
+                        {
+                            "model": model,
+                            "messages": [{"role": "user", "content": "Reply with OK."}],
+                            "stream": False,
+                        }
+                    ).encode("utf-8")
+                    req2 = urllib.request.Request(
+                        endpoint_url,
+                        data=fallback_body,
+                        headers=_build_headers(endpoint_url, api_key),
+                        method="POST",
+                    )
+                    try:
+                        with urllib.request.urlopen(req2, timeout=15, context=ctx) as resp2:
+                            raw = resp2.read(65536)
+                    except urllib.error.HTTPError as exc2:
+                        return flask.jsonify({"error": _extract_upstream_error(exc2.read(16384), exc2.code)}), 502
+                    except Exception as exc2:
+                        return flask.jsonify({"error": f"Connection failed: {exc2}"}), 502
+                else:
+                    return flask.jsonify({"error": _extract_upstream_error(exc.read(16384), exc.code)}), 502
+            except Exception as exc:
+                return flask.jsonify({"error": f"Connection failed: {exc}"}), 502
+
+            latency_ms = int((time.monotonic() - t0) * 1000)
+            returned_model = model
+            try:
+                parsed = json.loads(raw.decode("utf-8", errors="replace"))
+                if isinstance(parsed, dict) and parsed.get("model"):
+                    returned_model = str(parsed["model"])
+            except Exception:
+                pass
+            return flask.jsonify({"ok": True, "model": returned_model, "latency_ms": latency_ms})
+
+        @app.route("/tailor/ai/answer", methods=["POST"], endpoint="tailor_ai_answer")
+        def tailor_ai_answer():
+            if not _require_csrf():
+                return flask.jsonify({"error": "Missing security header"}), 403
+
+            req_obj = t.cast("SXNG_Request", flask.request)
+            user_plugins = getattr(req_obj, "user_plugins", None)
+            if user_plugins is not None and self.id not in user_plugins:
+                return flask.jsonify({"error": "Quick Answer plugin is disabled in your Preferences."}), 403
+
+            data = flask.request.get_json(silent=True) or {}
+            query = str(data.get("query") or "").strip()[:600]
+            if not query:
+                return flask.jsonify({"error": "Empty query"}), 400
+
+            try:
+                endpoint_url, api_key, model, max_results, _ = _resolve_runtime_credentials(data)
+            except ValueError as exc:
+                return flask.jsonify({"error": str(exc), "needs_config": True}), 400
+
+            sources = _sanitize_sources(data.get("results"), max_results)
+            messages = _build_messages(query, sources)
+            payload_bytes = json.dumps(
+                {
+                    "model": model,
+                    "messages": messages,
+                    "stream": True,
+                }
+            ).encode("utf-8")
+
+            upstream_req = urllib.request.Request(
+                endpoint_url,
+                data=payload_bytes,
+                headers=_build_headers(endpoint_url, api_key),
+                method="POST",
+            )
+            ssl_ctx = ssl.create_default_context()
+
+            def _stream() -> t.Iterator[str]:
+                yield _sse_pack({"type": "meta", "model": model, "sources": sources})
+                try:
+                    with urllib.request.urlopen(
+                        upstream_req, timeout=REQUEST_TIMEOUT_SECONDS, context=ssl_ctx
+                    ) as resp:
+                        ctype = (resp.headers.get("Content-Type") or "").lower()
+                        if "text/event-stream" not in ctype:
+                            raw_json = resp.read(524288).decode("utf-8", errors="replace")
+                            try:
+                                obj = json.loads(raw_json)
+                            except Exception:
+                                yield _sse_pack({"type": "error", "error": "Unexpected non-JSON response from endpoint"})
+                                return
+                            txt = _extract_delta_text(obj) if isinstance(obj, dict) else ""
+                            if txt:
+                                yield _sse_pack({"type": "delta", "text": txt})
+                            yield _sse_pack({"type": "done"})
+                            return
+
+                        for raw_line in resp:
+                            line = raw_line.decode("utf-8", errors="replace").strip()
+                            if not line or line.startswith(":"):
+                                continue
+                            if not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if data_str == "[DONE]":
+                                break
+                            try:
+                                chunk_obj = json.loads(data_str)
+                            except Exception:
+                                continue
+                            if not isinstance(chunk_obj, dict):
+                                continue
+                            if chunk_obj.get("error"):
+                                err = chunk_obj["error"]
+                                msg = err.get("message") if isinstance(err, dict) else str(err)
+                                yield _sse_pack({"type": "error", "error": msg or "Upstream stream error"})
+                                return
+                            piece = _extract_delta_text(chunk_obj)
+                            if piece:
+                                yield _sse_pack({"type": "delta", "text": piece})
+
+                    yield _sse_pack({"type": "done"})
+                except urllib.error.HTTPError as exc:
+                    err_msg = _extract_upstream_error(exc.read(16384), exc.code)
+                    yield _sse_pack({"type": "error", "error": err_msg})
+                except Exception as exc:
+                    yield _sse_pack({"type": "error", "error": f"Request failed: {exc}"})
+
+            resp = flask.Response(
+                flask.stream_with_context(_stream()),
+                mimetype="text/event-stream",
+            )
+            resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            resp.headers["X-Accel-Buffering"] = "no"
+            return resp
+
+        return True

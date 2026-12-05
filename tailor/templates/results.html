@@ -29,6 +29,29 @@
   {%- endif -%}
 
   <div id="urls" role="main">
+    {% if tailor_ai_enabled | default(false) %}
+    <section id="tailor-qa-card" class="tailor-qa-card hide_if_nojs" hidden data-query="{{ q|e }}" data-auto-q="{{ '1' if (q and q.strip().endswith('?') and pageno == 1) else '0' }}" aria-live="polite">
+      <div class="tailor-qa-head">
+        <div class="tailor-qa-title-wrap">
+          <svg class="tailor-qa-bolt" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.2 1.5L3.2 9.1h4.3l-.7 5.4 6-7.6H8.5l.7-5.4z"/></svg>
+          <span class="tailor-qa-heading">Quick Answer</span>
+          <span id="tailor-qa-model" class="tailor-qa-model" hidden></span>
+          <span id="tailor-qa-spinner" class="tailor-qa-spinner" hidden aria-hidden="true"></span>
+        </div>
+        <div class="tailor-qa-actions">
+          <button type="button" id="tailor-qa-regen" class="tailor-qa-icon-btn" title="Regenerate answer" aria-label="Regenerate answer" hidden>
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.2v2.6h-2.6"/></svg>
+          </button>
+          <button type="button" class="tailor-qa-icon-btn" data-open-ai-settings="1" title="Quick Answer AI settings" aria-label="Quick Answer AI settings">
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="2.7"/><path d="M16.2 10a6.2 6.2 0 0 0-.1-1l1.7-1.3-1.6-2.8-2 .7a6.3 6.3 0 0 0-1.7-1l-.3-2.1H8.8l-.3 2.1a6.3 6.3 0 0 0-1.7 1l-2-.7-1.6 2.8L4.9 9a6.2 6.2 0 0 0 0 2l-1.7 1.3 1.6 2.8 2-.7c.5.4 1.1.8 1.7 1l.3 2.1h3.4l.3-2.1c.6-.2 1.2-.6 1.7-1l2 .7 1.6-2.8-1.7-1.3c.1-.3.1-.7.1-1z"/></svg>
+          </button>
+          <button type="button" id="tailor-qa-close" class="tailor-qa-icon-btn" title="Hide Quick Answer" aria-label="Hide Quick Answer">×</button>
+        </div>
+      </div>
+      <div id="tailor-qa-body" class="tailor-qa-body"></div>
+      <div id="tailor-qa-sources" class="tailor-qa-sources" hidden></div>
+    </section>
+    {% endif %}
     {% for result in results %}
       {% if result.open_group and not only_template %}<div class="template_group_{{ result['template']|replace('.html', '') }}">{% endif %}
       {% set index = loop.index %}

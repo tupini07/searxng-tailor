@@ -47,6 +47,8 @@ plugins:
     active: true
   searx.plugins.tailor.accounts.SXNGPlugin:
     active: true
+  searx.plugins.tailor.ai.SXNGPlugin:
+    active: true
 
 # Optional example custom engine (!osrs -> Old School RuneScape Wiki)
 engines:

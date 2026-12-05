@@ -413,6 +413,8 @@
       closePopover();
       if (domainsModal) domainsModal.hidden = true;
       if (accountModal) accountModal.hidden = true;
+      const aiModalEl = document.getElementById("tailor-ai-modal");
+      if (aiModalEl) aiModalEl.hidden = true;
     }
   });
 
@@ -535,4 +537,717 @@
   }
 
   if (domainsModal) fetchRules();
+
+  /* === Quick Answer (AI) Streaming & Settings === */
+  const AI_LOCAL_KEY = "tailor_ai_browser_cfg_v1";
+  const aiModal = document.getElementById("tailor-ai-modal");
+  const qaTrigger = document.getElementById("tailor-qa-trigger");
+  const qaCard = document.getElementById("tailor-qa-card");
+  const qaBody = document.getElementById("tailor-qa-body");
+  const qaSources = document.getElementById("tailor-qa-sources");
+  const qaModelBadge = document.getElementById("tailor-qa-model");
+  const qaSpinner = document.getElementById("tailor-qa-spinner");
+  const qaRegenBtn = document.getElementById("tailor-qa-regen");
+  const qaCloseBtn = document.getElementById("tailor-qa-close");
+
+  const aiState = {
+    loaded: false,
+    scope: "instance",
+    configured: false,
+    base_url: "",
+    model: "",
+    has_api_key: false,
+    api_key_hint: "",
+    auto_question: true,
+    max_results: 8,
+    browserCfg: null,
+    pendingRunAfterSave: false,
+    answered: false,
+    streaming: false,
+    abortCtrl: null,
+  };
+
+  const loadBrowserAiCfg = () => {
+    try {
+      const raw = localStorage.getItem(AI_LOCAL_KEY);
+      if (!raw) return null;
+      const d = JSON.parse(raw);
+      return d && typeof d === "object" ? d : null;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  const saveBrowserAiCfg = (cfg) => {
+    try {
+      if (!cfg) localStorage.removeItem(AI_LOCAL_KEY);
+      else localStorage.setItem(AI_LOCAL_KEY, JSON.stringify(cfg));
+    } catch (_) {}
+  };
+
+  const updateAiMetaBadges = () => {
+    const metaEl = document.getElementById("tailor-sync-ai-meta");
+    if (metaEl) {
+      metaEl.textContent = aiState.configured
+        ? `${aiState.model} · ready`
+        : "Configure OpenAI endpoint & model";
+    }
+  };
+
+  const fetchAiConfig = async () => {
+    aiState.browserCfg = loadBrowserAiCfg();
+    try {
+      const res = await fetch("/tailor/ai/config", { headers: { Accept: "application/json" }, cache: "no-store" });
+      if (res.ok) {
+        const d = await res.json();
+        aiState.scope = d.scope || "instance";
+        aiState.base_url = d.base_url || "";
+        aiState.model = d.model || "";
+        aiState.has_api_key = Boolean(d.has_api_key);
+        aiState.api_key_hint = d.api_key_hint || "";
+        aiState.auto_question = d.auto_question !== false;
+        aiState.max_results = Number(d.max_results) || 8;
+        aiState.configured = Boolean(d.configured);
+
+        if (aiState.scope === "browser" && aiState.browserCfg?.base_url && aiState.browserCfg?.model) {
+          aiState.base_url = aiState.browserCfg.base_url;
+          aiState.model = aiState.browserCfg.model;
+          aiState.has_api_key = Boolean(aiState.browserCfg.api_key);
+          aiState.api_key_hint = aiState.browserCfg.api_key ? "saved in browser" : "";
+          aiState.auto_question = aiState.browserCfg.auto_question !== false;
+          aiState.max_results = Number(aiState.browserCfg.max_results) || 8;
+          aiState.configured = true;
+        }
+        aiState.loaded = true;
+        updateAiMetaBadges();
+      }
+    } catch (_) {}
+  };
+
+  const showAiStatus = (msg, kind = "") => {
+    const el = document.getElementById("tailor-ai-status");
+    if (!el) return;
+    if (!msg) {
+      el.hidden = true;
+      el.textContent = "";
+      el.className = "tailor-ai-status";
+      return;
+    }
+    el.className = `tailor-ai-status${kind ? ` is-${kind}` : ""}`;
+    el.textContent = msg;
+    el.hidden = false;
+  };
+
+  const populateAiModal = () => {
+    const urlInp = document.getElementById("tailor-ai-url");
+    const modelInp = document.getElementById("tailor-ai-model");
+    const keyInp = document.getElementById("tailor-ai-key");
+    const keyBadge = document.getElementById("tailor-ai-key-badge");
+    const keyHint = document.getElementById("tailor-ai-key-hint");
+    const autoQ = document.getElementById("tailor-ai-auto-q");
+    const maxSel = document.getElementById("tailor-ai-max-results");
+    const clearBtn = document.getElementById("tailor-ai-clear-btn");
+    const saveBtn = document.getElementById("tailor-ai-save-btn");
+    const subEl = document.getElementById("tailor-ai-sub");
+
+    if (urlInp) urlInp.value = aiState.base_url || "";
+    if (modelInp) modelInp.value = aiState.model || "";
+    if (keyInp) {
+      keyInp.value = "";
+      keyInp.placeholder = aiState.has_api_key ? "Leave blank to keep saved key" : "sk-...";
+    }
+    if (keyBadge) {
+      if (aiState.has_api_key) {
+        keyBadge.textContent = `Saved (${aiState.api_key_hint || "key set"})`;
+        keyBadge.hidden = false;
+      } else {
+        keyBadge.hidden = true;
+      }
+    }
+    if (keyHint) {
+      keyHint.textContent =
+        aiState.scope === "account"
+          ? "Stored server-side on your SearXNG instance (never re-sent to browsers) & synced across signed-in devices."
+          : aiState.scope === "browser"
+            ? "Saved in this browser only (sign in at top right to sync across devices)."
+            : "Stored on your SearXNG server (optional for local endpoints without auth).";
+    }
+    if (subEl && aiState.scope === "account" && state.account) {
+      subEl.innerHTML = `Synced to account <strong>${escapeHtml(state.account)}</strong>. Triggers on <strong>Quick Answer</strong> or queries ending with <code>?</code>.`;
+    }
+    if (autoQ) autoQ.checked = aiState.auto_question !== false;
+    if (maxSel) maxSel.value = String([5, 8, 12].includes(aiState.max_results) ? aiState.max_results : 8);
+    if (clearBtn) clearBtn.hidden = !aiState.configured;
+    if (saveBtn) saveBtn.textContent = aiState.pendingRunAfterSave ? "Save & Answer" : "Save";
+  };
+
+  const openAiModal = async (runAfterSave = false) => {
+    if (!aiModal) return;
+    aiState.pendingRunAfterSave = Boolean(runAfterSave);
+    closePopover();
+    if (domainsModal) domainsModal.hidden = true;
+    if (accountModal) accountModal.hidden = true;
+    showAiStatus("");
+    aiModal.hidden = false;
+    if (!aiState.loaded) await fetchAiConfig();
+    populateAiModal();
+  };
+
+  const escapeHtml = (s) =>
+    String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
+  const renderInlineMarkdown = (escaped, sources, citedSet) => {
+    let out = escaped.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    out = out.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1<em>$2</em>");
+    out = out.replace(/\[(\d{1,2})\]/g, (full, numStr) => {
+      const idx = parseInt(numStr, 10);
+      if (!sources || idx < 1 || idx > sources.length) return full;
+      citedSet.add(idx);
+      const src = sources[idx - 1];
+      const titleAttr = escapeHtml(`${src.title} — ${src.domain}`);
+      const urlAttr = escapeHtml(src.url);
+      return `<a class="tailor-cite-badge" href="${urlAttr}" target="_blank" rel="noopener noreferrer" title="${titleAttr}">${idx}</a>`;
+    });
+    return out;
+  };
+
+  const renderMarkdownWithCitations = (mdText, sources) => {
+    const citedSet = new Set();
+    const codeBlocks = [];
+    const withPlaceholders = String(mdText || "").replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_, _lang, code) => {
+      const id = codeBlocks.length;
+      codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
+      return `\n@@TAILOR_CODE_${id}@@\n`;
+    });
+
+    const lines = withPlaceholders.split(/\r?\n/);
+    const htmlParts = [];
+    let listType = null;
+    let paraBuf = [];
+
+    const flushPara = () => {
+      if (!paraBuf.length) return;
+      const joined = paraBuf.map((l) => renderInlineMarkdown(escapeHtml(l), sources, citedSet)).join("<br>");
+      htmlParts.push(`<p>${joined}</p>`);
+      paraBuf = [];
+    };
+    const closeList = () => {
+      if (!listType) return;
+      htmlParts.push(`</${listType}>`);
+      listType = null;
+    };
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        flushPara();
+        closeList();
+        continue;
+      }
+      const codeMatch = trimmed.match(/^@@TAILOR_CODE_(\d+)@@$/);
+      if (codeMatch) {
+        flushPara();
+        closeList();
+        htmlParts.push(codeBlocks[Number(codeMatch[1])] || "");
+        continue;
+      }
+      const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (headingMatch) {
+        flushPara();
+        closeList();
+        const tag = headingMatch[1].length <= 2 ? "h3" : "h4";
+        htmlParts.push(`<${tag}>${renderInlineMarkdown(escapeHtml(headingMatch[2]), sources, citedSet)}</${tag}>`);
+        continue;
+      }
+      const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+      if (ulMatch) {
+        flushPara();
+        if (listType !== "ul") {
+          closeList();
+          listType = "ul";
+          htmlParts.push("<ul>");
+        }
+        htmlParts.push(`<li>${renderInlineMarkdown(escapeHtml(ulMatch[1]), sources, citedSet)}</li>`);
+        continue;
+      }
+      const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+      if (olMatch) {
+        flushPara();
+        if (listType !== "ol") {
+          closeList();
+          listType = "ol";
+          htmlParts.push("<ol>");
+        }
+        htmlParts.push(`<li>${renderInlineMarkdown(escapeHtml(olMatch[1]), sources, citedSet)}</li>`);
+        continue;
+      }
+      closeList();
+      paraBuf.push(trimmed);
+    }
+    flushPara();
+    closeList();
+    return { html: htmlParts.join(""), citedSet };
+  };
+
+  const collectPageResults = (limit = 8) => {
+    const items = [];
+    const favByUrl = new Map();
+
+    const infobox = document.querySelector("#infoboxes .tailor-infobox");
+    if (infobox) {
+      const ibTitle = (infobox.querySelector("h2.title")?.textContent || "").trim();
+      const ibDesc = (infobox.querySelector(".tailor-infobox-desc")?.textContent || "").trim();
+      const ibLink = infobox.querySelector(".tailor-infobox-links a")?.href || "";
+      if (ibTitle && ibDesc && ibLink.startsWith("http")) {
+        items.push({
+          title: ibTitle,
+          url: ibLink,
+          snippet: ibDesc,
+          published: "",
+        });
+      }
+    }
+
+    document.querySelectorAll("#urls article.result").forEach((el) => {
+      if (items.length >= limit) return;
+      const linkEl = el.querySelector("h3 a") || el.querySelector("a.url_header");
+      if (!linkEl || !linkEl.href || !linkEl.href.startsWith("http")) return;
+      const title = (linkEl.textContent || "").trim();
+      if (!title) return;
+      const contentEl = el.querySelector("p.content");
+      let published = "";
+      let snippet = "";
+      if (contentEl) {
+        const clone = contentEl.cloneNode(true);
+        const pubEl = clone.querySelector(".published_date");
+        if (pubEl) {
+          published = (pubEl.textContent || "").trim();
+          pubEl.remove();
+        }
+        snippet = (clone.textContent || "").replace(/\s+/g, " ").trim();
+      }
+      const favImg = el.querySelector(".favicon img");
+      if (favImg && favImg.src) {
+        favByUrl.set(linkEl.href, favImg.src);
+      }
+      items.push({
+        title,
+        url: linkEl.href,
+        snippet,
+        published,
+      });
+    });
+    return { items, favByUrl };
+  };
+
+  const renderSourceStrip = (sources, citedSet, favByUrl) => {
+    if (!qaSources) return;
+    if (!sources || !sources.length) {
+      qaSources.hidden = true;
+      qaSources.innerHTML = "";
+      return;
+    }
+    const indices = citedSet && citedSet.size
+      ? Array.from(citedSet).sort((a, b) => a - b)
+      : sources.slice(0, Math.min(4, sources.length)).map((_, i) => i + 1);
+
+    qaSources.innerHTML = "";
+    indices.forEach((idx) => {
+      const src = sources[idx - 1];
+      if (!src) return;
+      const a = document.createElement("a");
+      a.className = "tailor-qa-source-chip";
+      a.href = src.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.title = src.title;
+
+      const num = document.createElement("span");
+      num.className = "tailor-qa-source-num";
+      num.textContent = String(idx);
+      a.appendChild(num);
+
+      const favSrc = favByUrl.get(src.url);
+      if (favSrc) {
+        const img = document.createElement("img");
+        img.className = "tailor-qa-source-fav";
+        img.src = favSrc;
+        img.alt = "";
+        a.appendChild(img);
+      }
+
+      const host = document.createElement("span");
+      host.className = "tailor-qa-source-host";
+      host.textContent = src.domain || normHost(src.url);
+      a.appendChild(host);
+      qaSources.appendChild(a);
+    });
+    qaSources.hidden = false;
+  };
+
+  const buildClientOverridePayload = () => {
+    if (aiState.scope === "browser" && aiState.browserCfg?.base_url && aiState.browserCfg?.model) {
+      return {
+        base_url: aiState.browserCfg.base_url,
+        api_key: aiState.browserCfg.api_key || "",
+        model: aiState.browserCfg.model,
+        max_results: aiState.browserCfg.max_results || 8,
+      };
+    }
+    return null;
+  };
+
+  const showSetupPromptInCard = () => {
+    if (!qaCard || !qaBody) return;
+    qaCard.hidden = false;
+    if (qaTrigger) qaTrigger.setAttribute("aria-expanded", "true");
+    if (qaSpinner) qaSpinner.hidden = true;
+    if (qaSources) qaSources.hidden = true;
+    qaBody.innerHTML = "";
+    const wrap = document.createElement("div");
+    wrap.className = "tailor-qa-setup-prompt";
+    const span = document.createElement("span");
+    span.textContent = "Connect an OpenAI-compatible endpoint to stream grounded Quick Answers.";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tailor-primary-btn";
+    btn.textContent = "Configure Quick Answer";
+    btn.addEventListener("click", () => openAiModal(true));
+    wrap.appendChild(span);
+    wrap.appendChild(btn);
+    qaBody.appendChild(wrap);
+  };
+
+  const runQuickAnswer = async () => {
+    if (!qaCard || !qaBody) return;
+    if (!aiState.loaded) await fetchAiConfig();
+    if (!aiState.configured) {
+      showSetupPromptInCard();
+      return;
+    }
+
+    const query = (qaCard.getAttribute("data-query") || document.getElementById("q")?.value || "").trim();
+    if (!query) return;
+
+    if (aiState.abortCtrl) aiState.abortCtrl.abort();
+    const ctrl = new AbortController();
+    aiState.abortCtrl = ctrl;
+    aiState.streaming = true;
+
+    qaCard.hidden = false;
+    if (qaTrigger) qaTrigger.setAttribute("aria-expanded", "true");
+    if (qaSpinner) qaSpinner.hidden = false;
+    if (qaRegenBtn) qaRegenBtn.hidden = true;
+    if (qaSources) {
+      qaSources.hidden = true;
+      qaSources.innerHTML = "";
+    }
+    if (qaModelBadge && aiState.model) {
+      qaModelBadge.textContent = aiState.model;
+      qaModelBadge.hidden = false;
+    }
+    qaBody.innerHTML = '<span class="tailor-qa-placeholder">Synthesizing search results…</span>';
+
+    const { items, favByUrl } = collectPageResults(aiState.max_results || 8);
+    let fullText = "";
+    let sources = items;
+    let lastCited = new Set();
+
+    try {
+      const payload = { query, results: items };
+      const clientOverride = buildClientOverridePayload();
+      if (clientOverride) payload.client_config = clientOverride;
+
+      const res = await fetch("/tailor/ai/answer", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Tailor-AI": "1",
+        },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+      });
+
+      if (!res.ok) {
+        const errObj = await res.json().catch(() => ({}));
+        if (errObj.needs_config) {
+          showSetupPromptInCard();
+          return;
+        }
+        throw new Error(errObj.error || `HTTP ${res.status}`);
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const events = buf.split("\n\n");
+        buf = events.pop() || "";
+
+        for (const evt of events) {
+          const line = evt
+            .split("\n")
+            .find((l) => l.startsWith("data:"));
+          if (!line) continue;
+          let msg;
+          try {
+            msg = JSON.parse(line.slice(5).trim());
+          } catch (_) {
+            continue;
+          }
+          if (msg.type === "meta") {
+            if (msg.model && qaModelBadge) {
+              qaModelBadge.textContent = msg.model;
+              qaModelBadge.hidden = false;
+            }
+            if (Array.isArray(msg.sources) && msg.sources.length) {
+              sources = msg.sources;
+            }
+          } else if (msg.type === "delta" && msg.text) {
+            fullText += msg.text;
+            const rendered = renderMarkdownWithCitations(fullText, sources);
+            lastCited = rendered.citedSet;
+            qaBody.innerHTML = rendered.html;
+          } else if (msg.type === "error") {
+            throw new Error(msg.error || "Quick Answer stream failed");
+          }
+        }
+      }
+
+      aiState.answered = Boolean(fullText.trim());
+      if (!fullText.trim()) {
+        qaBody.innerHTML = '<span class="tailor-qa-placeholder">No answer text was returned by the model.</span>';
+      } else {
+        renderSourceStrip(sources, lastCited, favByUrl);
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      qaBody.innerHTML = `<div class="tailor-qa-error">${escapeHtml(err?.message || "Quick Answer failed")}</div>`;
+    } finally {
+      if (aiState.abortCtrl === ctrl) {
+        aiState.streaming = false;
+        aiState.abortCtrl = null;
+        if (qaSpinner) qaSpinner.hidden = true;
+        if (qaRegenBtn) qaRegenBtn.hidden = false;
+      }
+    }
+  };
+
+  if (qaTrigger && qaCard) {
+    qaTrigger.addEventListener("click", async () => {
+      if (!qaCard.hidden && aiState.answered && !aiState.streaming) {
+        qaCard.hidden = true;
+        qaTrigger.setAttribute("aria-expanded", "false");
+        return;
+      }
+      if (!qaCard.hidden && aiState.answered) {
+        return;
+      }
+      if (aiState.answered) {
+        qaCard.hidden = false;
+        qaTrigger.setAttribute("aria-expanded", "true");
+        return;
+      }
+      if (!aiState.loaded) await fetchAiConfig();
+      if (!aiState.configured) {
+        openAiModal(true);
+        return;
+      }
+      runQuickAnswer();
+    });
+  }
+
+  if (qaRegenBtn) {
+    qaRegenBtn.addEventListener("click", () => {
+      aiState.answered = false;
+      runQuickAnswer();
+    });
+  }
+
+  if (qaCloseBtn && qaCard) {
+    qaCloseBtn.addEventListener("click", () => {
+      if (aiState.abortCtrl) aiState.abortCtrl.abort();
+      qaCard.hidden = true;
+      if (qaTrigger) qaTrigger.setAttribute("aria-expanded", "false");
+    });
+  }
+
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("[data-open-ai-settings]")) {
+      e.preventDefault();
+      openAiModal(false);
+      return;
+    }
+    if (e.target.closest("[data-close-ai]") || e.target === aiModal) {
+      if (aiModal) aiModal.hidden = true;
+    }
+  });
+
+  const aiForm = document.getElementById("tailor-ai-form");
+  if (aiForm) {
+    aiForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      showAiStatus("");
+      const base_url = (document.getElementById("tailor-ai-url").value || "").trim();
+      const model = (document.getElementById("tailor-ai-model").value || "").trim();
+      const api_key = (document.getElementById("tailor-ai-key").value || "").trim();
+      const auto_question = Boolean(document.getElementById("tailor-ai-auto-q")?.checked);
+      const max_results = Number(document.getElementById("tailor-ai-max-results")?.value) || 8;
+
+      if (aiState.scope === "browser") {
+        const nextBrowser = {
+          base_url,
+          api_key: api_key || aiState.browserCfg?.api_key || "",
+          model,
+          auto_question,
+          max_results,
+        };
+        saveBrowserAiCfg(nextBrowser);
+        aiState.browserCfg = nextBrowser;
+        aiState.base_url = base_url;
+        aiState.model = model;
+        aiState.has_api_key = Boolean(nextBrowser.api_key);
+        aiState.api_key_hint = nextBrowser.api_key ? "saved in browser" : "";
+        aiState.auto_question = auto_question;
+        aiState.max_results = max_results;
+        aiState.configured = Boolean(base_url && model);
+        updateAiMetaBadges();
+        aiModal.hidden = true;
+        if (aiState.pendingRunAfterSave && qaCard) {
+          aiState.pendingRunAfterSave = false;
+          runQuickAnswer();
+        }
+        return;
+      }
+
+      const res = await fetch("/tailor/ai/config", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Tailor-AI": "1",
+        },
+        body: JSON.stringify({ base_url, model, api_key, auto_question, max_results }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showAiStatus(data.error || "Could not save AI settings", "error");
+        return;
+      }
+      aiState.base_url = data.base_url || "";
+      aiState.model = data.model || "";
+      aiState.has_api_key = Boolean(data.has_api_key);
+      aiState.api_key_hint = data.api_key_hint || "";
+      aiState.auto_question = data.auto_question !== false;
+      aiState.max_results = Number(data.max_results) || 8;
+      aiState.configured = Boolean(data.configured);
+      updateAiMetaBadges();
+      aiModal.hidden = true;
+      if (aiState.pendingRunAfterSave && qaCard) {
+        aiState.pendingRunAfterSave = false;
+        runQuickAnswer();
+      }
+    });
+  }
+
+  const aiTestBtn = document.getElementById("tailor-ai-test-btn");
+  if (aiTestBtn) {
+    aiTestBtn.addEventListener("click", async () => {
+      const base_url = (document.getElementById("tailor-ai-url").value || "").trim();
+      const model = (document.getElementById("tailor-ai-model").value || "").trim();
+      const typedKey = (document.getElementById("tailor-ai-key").value || "").trim();
+      if (!base_url || !model) {
+        showAiStatus("Enter both Endpoint Base URL and Model first.", "error");
+        return;
+      }
+      showAiStatus("Testing connection…");
+      aiTestBtn.disabled = true;
+      try {
+        const client_config = {
+          base_url,
+          model,
+          api_key: typedKey || (aiState.scope === "browser" ? aiState.browserCfg?.api_key || "" : ""),
+        };
+        const res = await fetch("/tailor/ai/test", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Tailor-AI": "1",
+          },
+          body: JSON.stringify({ client_config }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showAiStatus(data.error || "Connection test failed", "error");
+        } else {
+          showAiStatus(`✓ Connected (${data.model} · ${data.latency_ms}ms)`, "ok");
+        }
+      } catch (err) {
+        showAiStatus(`Connection failed: ${err?.message || err}`, "error");
+      } finally {
+        aiTestBtn.disabled = false;
+      }
+    });
+  }
+
+  const aiClearBtn = document.getElementById("tailor-ai-clear-btn");
+  if (aiClearBtn) {
+    aiClearBtn.addEventListener("click", async () => {
+      if (aiState.scope === "browser") {
+        saveBrowserAiCfg(null);
+        aiState.browserCfg = null;
+      } else {
+        await fetch("/tailor/ai/config", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Tailor-AI": "1",
+          },
+          body: JSON.stringify({ clear: true }),
+        });
+      }
+      await fetchAiConfig();
+      populateAiModal();
+      showAiStatus("Cleared Quick Answer endpoint settings.");
+    });
+  }
+
+  /* Inject handy "Configure Endpoint" button inside Preferences -> Tailor Quick Answer (AI) card */
+  if (document.body.classList.contains("preferences_endpoint") && aiModal) {
+    const plgInput = document.querySelector('input[name*="tailor_ai"]');
+    const fieldset = plgInput?.closest("fieldset");
+    const descEl = fieldset?.querySelector(".description");
+    if (descEl) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tailor-pref-ai-cfg-btn";
+      btn.setAttribute("data-open-ai-settings", "1");
+      btn.innerHTML = "⚡ Configure endpoint, key &amp; model";
+      descEl.appendChild(document.createElement("br"));
+      descEl.appendChild(btn);
+    }
+  }
+
+  /* Auto-trigger when query ends with ? on page 1 */
+  if (qaCard && qaCard.getAttribute("data-auto-q") === "1") {
+    fetchAiConfig().then(() => {
+      if (!aiState.auto_question) return;
+      if (aiState.configured) {
+        runQuickAnswer();
+      } else {
+        showSetupPromptInCard();
+      }
+    });
+  } else if (aiModal) {
+    fetchAiConfig();
+  }
 })();

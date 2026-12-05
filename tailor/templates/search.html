@@ -31,8 +31,16 @@
       </div>
     </div>
     <div class="tailor-tabs-band">
-      {% set display_tooltip = true %}
-      {% include '__TAILOR_THEME__/categories.html' %}
+      <div class="tailor-tabs-inner">
+        {% set display_tooltip = true %}
+        {% include '__TAILOR_THEME__/categories.html' %}
+        {% if tailor_ai_enabled | default(false) %}
+        <button type="button" id="tailor-qa-trigger" class="tailor-qa-btn hide_if_nojs" aria-expanded="false" title="Generate an AI Quick Answer from these search results (or end a query with ?)">
+          <svg class="tailor-qa-bolt" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.2 1.5L3.2 9.1h4.3l-.7 5.4 6-7.6H8.5l.7-5.4z"/></svg>
+          <span>Quick Answer</span>
+        </button>
+        {% endif %}
+      </div>
     </div>
   </div>
   <div class="search_filters">

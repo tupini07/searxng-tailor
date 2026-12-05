@@ -27,11 +27,19 @@ if t.TYPE_CHECKING:
     from searx.extended_types import SXNG_Request
     from searx.plugins import PluginCfg
 
-DB_PATH = os.environ.get("TAILOR_ACCOUNTS_DB", "/etc/searxng/accounts.db")
-DEFAULT_DOMAINS_PATH = os.environ.get("TAILOR_DOMAINS_PATH", "/etc/searxng/domain_rules.json")
+DB_PATH = os.environ.get("SEARXNG_TAILOR_ACCOUNTS_DB") or os.environ.get("TAILOR_ACCOUNTS_DB", "/etc/searxng/accounts.db")
+DEFAULT_DOMAINS_PATH = os.environ.get("SEARXNG_TAILOR_DOMAIN_RULES") or os.environ.get(
+    "TAILOR_DOMAINS_PATH", "/etc/searxng/domain_rules.json"
+)
+ALLOW_REGISTRATION = os.environ.get("SEARXNG_TAILOR_ALLOW_REGISTRATION", "true").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 SESSION_COOKIE = "sxng_acct_session"
 PREFS_REV_COOKIE = "sxng_prefs_rev"
-SESSION_TTL = 365 * 24 * 3600
+SESSION_TTL = max(1, int(os.environ.get("SEARXNG_TAILOR_SESSION_DAYS", "365"))) * 24 * 3600
 
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{2,32}$")
 BANG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
@@ -111,6 +119,7 @@ def _ensure_db() -> None:
                     prefs_rev INTEGER NOT NULL DEFAULT 1,
                     domains_json TEXT NOT NULL,
                     bangs_json TEXT NOT NULL DEFAULT '{}',
+                    ai_json TEXT NOT NULL DEFAULT '{}',
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
@@ -125,6 +134,9 @@ def _ensure_db() -> None:
                 CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
                 """
             )
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+            if "ai_json" not in cols:
+                conn.execute("ALTER TABLE users ADD COLUMN ai_json TEXT NOT NULL DEFAULT '{}'")
         _DB_INITIALIZED = True
 
 
@@ -223,7 +235,7 @@ def _load_session_user(token: str) -> dict[str, t.Any] | None:
     with _connect() as conn:
         row = conn.execute(
             """
-            SELECT u.id, u.username, u.prefs_json, u.prefs_rev, u.domains_json, u.bangs_json, s.expires_at
+            SELECT u.id, u.username, u.prefs_json, u.prefs_rev, u.domains_json, u.bangs_json, u.ai_json, s.expires_at
             FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token_hash = ? AND s.expires_at > ?
@@ -252,6 +264,13 @@ def _load_session_user(token: str) -> dict[str, t.Any] | None:
     except Exception:
         bangs = {}
 
+    try:
+        ai_cfg = json.loads(row["ai_json"] or "{}")
+        if not isinstance(ai_cfg, dict):
+            ai_cfg = {}
+    except Exception:
+        ai_cfg = {}
+
     prefs_dict = None
     if row["prefs_json"]:
         try:
@@ -266,6 +285,7 @@ def _load_session_user(token: str) -> dict[str, t.Any] | None:
         "prefs_rev": int(row["prefs_rev"]),
         "domains": domains,
         "bangs": {str(k).lower(): str(v) for k, v in bangs.items()},
+        "ai": ai_cfg,
         "session_token": token,
     }
 
@@ -274,6 +294,20 @@ def get_active_user() -> dict[str, t.Any] | None:
     if not flask.has_request_context():
         return None
     return getattr(flask.g, "tailor_user", None)
+
+
+def save_user_ai(user_id: int, ai_cfg: dict[str, t.Any]) -> dict[str, t.Any]:
+    now = int(time.time())
+    _ensure_db()
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE users SET ai_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(ai_cfg), now, user_id),
+        )
+    user = get_active_user()
+    if user and user["id"] == user_id:
+        user["ai"] = dict(ai_cfg)
+    return ai_cfg
 
 
 def save_user_domains(user_id: int, rules: dict[str, set[str]]) -> dict[str, list[str]]:
@@ -556,6 +590,8 @@ class SXNGPlugin(Plugin):
         def tailor_account_register():
             if not _require_csrf():
                 return flask.jsonify({"error": "Missing security header"}), 403
+            if not ALLOW_REGISTRATION:
+                return flask.jsonify({"error": "Account registration is disabled on this instance"}), 403
             data = flask.request.get_json(silent=True) or {}
             username = str(data.get("username", "")).strip()
             password = str(data.get("password", ""))

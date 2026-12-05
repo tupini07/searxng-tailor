@@ -13,19 +13,22 @@ A drop-in UI theme and personalization plugin suite for self-hosted [SearXNG](ht
 
 ## Features
 
-Each plugin in `tailor` is modular—enable all three or pick only the pieces you want:
+Each plugin in `tailor` is modular—enable all four or pick only the pieces you want:
 
 - **Clean Themes & Redesigned Settings (`searx.plugins.tailor.theme.SXNGPlugin`)**
   - Ships two multi-variant themes out of the box—**Tailor** (warm charcoal dark / warm paper light / system auto) and **Catppuccin** (Mocha dark / Latte light / system auto).
   - Streamlined search results with inline favicons, readable breadcrumb URLs, decluttered headers, and a redesigned card-and-switch Preferences UI.
   - Mobile-first search bar and full-screen autocomplete sheet without horizontal overflow.
   - Synthesizes theme templates against your running SearXNG container at startup so upstream engine, locale, and preference updates keep working automatically.
+- **Quick Answer AI (`searx.plugins.tailor.ai.SXNGPlugin`)**
+  - Connect any OpenAI-compatible API (OpenAI, OpenRouter, Azure OpenAI, Groq, Ollama, LiteLLM) from Preferences or your Account modal.
+  - Streams grounded Markdown answers with clickable inline `[1]` `[2]` citations and source chips—automatically when a search query ends with `?`, or on demand via the **Quick Answer** button in the tabs bar.
 - **Domain Ranking & Blocking (`searx.plugins.tailor.domains.SXNGPlugin`)**
   - Click the slider icon next to any search result to **Raise** (`2.5×` score), **Lower** (`0.3×` score), or **Block** a domain (automatically matching subdomains).
   - Manage, search, and bulk-add rules from the **Domains** modal in the header.
 - **Multi-Device Sync & Custom `!bangs` (`searx.plugins.tailor.accounts.SXNGPlugin`)**
   - Optional, self-contained SQLite account store (`scrypt` password hashes + rolling `HttpOnly` session cookies) designed for private, home-lab, or Tailscale/VPN SearXNG deployments.
-  - Syncs SearXNG preferences (respecting `preferences.lock` in `settings.yml`), domain ranking/block rules, and personal `!bang` shortcuts (`https://example.com/search?q=%s`) across desktop and mobile browsers.
+  - Syncs SearXNG preferences (respecting `preferences.lock` in `settings.yml`), domain ranking/block rules, Quick Answer AI endpoint settings, and personal `!bang` shortcuts (`https://example.com/search?q=%s`) across desktop and mobile browsers.
 
 ## Quick Start (Docker Compose)
 
@@ -65,6 +68,8 @@ Each plugin in `tailor` is modular—enable all three or pick only the pieces yo
        active: true
      searx.plugins.tailor.accounts.SXNGPlugin:
        active: true
+     searx.plugins.tailor.ai.SXNGPlugin:
+       active: true
    ```
 
 4. *(Recommended)* Enable favicons by copying [`examples/favicons.toml`](examples/favicons.toml) to `config/favicons.toml`, then restart SearXNG:
@@ -85,6 +90,10 @@ All settings have sensible defaults and can be overridden via container environm
 | `SEARXNG_TAILOR_ACCOUNTS_DB` | `/etc/searxng/accounts.db` | SQLite database path for synced accounts, preferences, domain rules, and custom `!bangs`. |
 | `SEARXNG_TAILOR_ALLOW_REGISTRATION` | `true` | Set to `false` after creating your accounts to lock down new sign-ups. |
 | `SEARXNG_TAILOR_SESSION_DAYS` | `365` | Rolling session lifetime (in days) for signed-in devices. |
+| `SEARXNG_TAILOR_AI_CONFIG` | `/etc/searxng/ai_config.json` | Instance-level Quick Answer AI config file (used when `tailor.accounts` is disabled). |
+| `SEARXNG_TAILOR_AI_BASE_URL` | *(unset)* | Optional default OpenAI-compatible base URL (e.g. `https://api.openai.com/v1`). |
+| `SEARXNG_TAILOR_AI_API_KEY` | *(unset)* | Optional default API key for Quick Answer. |
+| `SEARXNG_TAILOR_AI_MODEL` | *(unset)* | Optional default model ID (e.g. `gpt-4o-mini`). |
 | `SEARXNG_TAILOR_CACHE_DIR` | `/tmp/searxng-tailor-<uid>` | Directory where synthesized theme templates are cached at startup. |
 
 ## Adding Custom Color Palettes

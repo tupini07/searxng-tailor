@@ -64,6 +64,12 @@
         <span>Domains</span>
       </button>
       {% endif %}
+      {% if tailor_has_ai | default(false) %}
+      <button type="button" class="tailor-top-ai-trigger" data-open-ai-settings="1" title="Quick Answer AI settings">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 1.5L3.2 9.1h4.3l-.7 5.4 6-7.6H8.5l.7-5.4z"/></svg>
+        <span>Quick Answer</span>
+      </button>
+      {% endif %}
       {% if endpoint == 'preferences' %}
         <a href="{{ url_for('index') }}" class="tailor-back-top-link" title="{{ _('Back to search') }}">
           <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 4.5L7 10l5.5 5.5"/></svg>
@@ -156,6 +162,12 @@
             <span id="tailor-sync-dom-meta" class="tailor-sync-card-meta">Manage boosted &amp; blocked sites</span>
           </button>
           {% endif %}
+          {% if tailor_has_ai | default(false) %}
+          <button type="button" class="tailor-sync-card" data-open-ai-settings="1">
+            <span class="tailor-sync-card-title">⚡ Quick Answer AI</span>
+            <span id="tailor-sync-ai-meta" class="tailor-sync-card-meta">Configure OpenAI endpoint &amp; model</span>
+          </button>
+          {% endif %}
         </div>
 
         <div class="tailor-bangs-section">
@@ -182,6 +194,56 @@
           <div id="tailor-bangs-list" class="tailor-bangs-list"></div>
         </div>
       </div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if tailor_has_ai | default(false) %}
+  <div id="tailor-ai-modal" class="tailor-modal-backdrop" hidden>
+    <div class="tailor-modal tailor-ai-modal-box" role="dialog" aria-modal="true" aria-labelledby="tailor-ai-title">
+      <div class="tailor-modal-header">
+        <h2 id="tailor-ai-title">⚡ Quick Answer (AI)</h2>
+        <button type="button" class="tailor-modal-close" data-close-ai="1" aria-label="Close">×</button>
+      </div>
+      <p id="tailor-ai-sub" class="tailor-modal-sub">Connect any OpenAI-compatible API to stream cited answers when clicking <strong>Quick Answer</strong> or ending a search with <code>?</code>.</p>
+      <div id="tailor-ai-status" class="tailor-ai-status" hidden></div>
+      <form id="tailor-ai-form" class="tailor-ai-form">
+        <div class="tailor-ai-field">
+          <label for="tailor-ai-url">Endpoint Base URL</label>
+          <input type="url" id="tailor-ai-url" placeholder="https://api.openai.com/v1" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+          <span class="tailor-ai-hint">Works with OpenAI, OpenRouter, Azure OpenAI, Groq, Ollama, or LiteLLM.</span>
+        </div>
+        <div class="tailor-ai-row-2">
+          <div class="tailor-ai-field">
+            <label for="tailor-ai-model">Model</label>
+            <input type="text" id="tailor-ai-model" placeholder="gpt-4o-mini" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+          </div>
+          <div class="tailor-ai-field">
+            <label for="tailor-ai-max-results">Search results context</label>
+            <select id="tailor-ai-max-results">
+              <option value="5">Top 5 results</option>
+              <option value="8" selected>Top 8 results</option>
+              <option value="12">Top 12 results</option>
+            </select>
+          </div>
+        </div>
+        <div class="tailor-ai-field">
+          <label for="tailor-ai-key">API Key <span id="tailor-ai-key-badge" class="tailor-ai-key-badge" hidden></span></label>
+          <input type="password" id="tailor-ai-key" placeholder="sk-..." autocomplete="off" spellcheck="false">
+          <span id="tailor-ai-key-hint" class="tailor-ai-hint">Optional for local endpoints without auth.</span>
+        </div>
+        <label class="tailor-import-check tailor-ai-check">
+          <input type="checkbox" id="tailor-ai-auto-q" checked>
+          <span>Automatically trigger Quick Answer when a query ends with <code>?</code></span>
+        </label>
+        <div class="tailor-ai-footer">
+          <div class="tailor-ai-footer-left">
+            <button type="button" id="tailor-ai-test-btn" class="tailor-ghost-btn">Test connection</button>
+            <button type="button" id="tailor-ai-clear-btn" class="tailor-ghost-btn is-danger" hidden>Clear</button>
+          </div>
+          <button type="submit" id="tailor-ai-save-btn" class="tailor-primary-btn">Save</button>
+        </div>
+      </form>
     </div>
   </div>
   {% endif %}
