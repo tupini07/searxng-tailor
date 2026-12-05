@@ -8,6 +8,7 @@ templates, and serves Tailor's CSS palettes and client script directly.
 
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -26,9 +27,36 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 TEMPLATES_OVERLAY_DIR = PACKAGE_DIR / "templates"
 STATIC_DIR = PACKAGE_DIR / "static"
 PALETTES_DIR = STATIC_DIR / "palettes"
+ICONS_DIR = STATIC_DIR / "icons"
 
 TEXT_SUFFIXES = frozenset({".html", ".xsl", ".svg", ".json", ".txt"})
 SIMPLE_REF_RE = re.compile(r'(?<!themes/)(["\'])simple/')
+_BG_VAR_RE = re.compile(r"--tailor-bg\s*:\s*(#[0-9a-fA-F]{3,8})")
+_RULE_BLOCK_RE = re.compile(r"([^{}]+)\{([^{}]*)\}", re.DOTALL)
+
+
+def _extract_palette_bg_colors(css_bytes: bytes) -> dict[str, str]:
+    text = re.sub(r"/\*.*?\*/", "", css_bytes.decode("utf-8", errors="replace"), flags=re.DOTALL)
+    # Strip @media blocks so top-level theme-* rules win cleanly
+    top_level = re.sub(r"@media[^{]+\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}", "", text, flags=re.DOTALL)
+    colors = {"dark": "#19191b", "black": "#0e0e10", "light": "#fcfcfa"}
+    found_black = False
+    for sel_raw, body in _RULE_BLOCK_RE.findall(top_level):
+        m = _BG_VAR_RE.search(body)
+        if not m:
+            continue
+        val = m.group(1).lower()
+        sel = sel_raw.strip()
+        if "theme-light" in sel:
+            colors["light"] = val
+        if "theme-dark" in sel or ":root" in sel:
+            colors["dark"] = val
+        if "theme-black" in sel:
+            colors["black"] = val
+            found_black = True
+    if not found_black:
+        colors["black"] = colors["dark"]
+    return colors
 
 
 def _discover_palettes() -> dict[str, bytes]:
@@ -176,13 +204,41 @@ class SXNGPlugin(Plugin):
         base_css = (STATIC_DIR / "base.css").read_bytes()
         js_bytes = (STATIC_DIR / "tailor.js").read_bytes()
         js_etag = hashlib.sha256(js_bytes).hexdigest()[:10]
+        sw_template = (STATIC_DIR / "sw.js").read_text(encoding="utf-8") if (STATIC_DIR / "sw.js").is_file() else ""
+
+        icon_blobs: dict[str, tuple[bytes, str, str]] = {}
+        icon_mime_map = {
+            ".png": "image/png",
+            ".svg": "image/svg+xml",
+            ".ico": "image/x-icon",
+        }
+        if ICONS_DIR.is_dir():
+            for icon_file in sorted(ICONS_DIR.iterdir()):
+                if icon_file.is_file() and icon_file.suffix.lower() in icon_mime_map:
+                    raw_icon = icon_file.read_bytes()
+                    icon_blobs[icon_file.name] = (
+                        raw_icon,
+                        icon_mime_map[icon_file.suffix.lower()],
+                        hashlib.sha256(raw_icon).hexdigest()[:10],
+                    )
 
         css_bundles: dict[str, bytes] = {}
         css_etags: dict[str, str] = {}
+        palette_bg_colors: dict[str, dict[str, str]] = {}
         for name, pal_bytes in palettes.items():
             merged = pal_bytes + b"\n" + base_css
             css_bundles[name] = merged
             css_etags[name] = hashlib.sha256(merged).hexdigest()[:10]
+            palette_bg_colors[name] = _extract_palette_bg_colors(pal_bytes)
+
+        sw_hash_src = hashlib.sha256()
+        sw_hash_src.update(js_bytes)
+        sw_hash_src.update(sw_template.encode("utf-8"))
+        for k in sorted(css_etags):
+            sw_hash_src.update(css_etags[k].encode("utf-8"))
+        for k in sorted(icon_blobs):
+            sw_hash_src.update(icon_blobs[k][2].encode("utf-8"))
+        sw_version = sw_hash_src.hexdigest()[:10]
 
         if "tailor_theme_css" not in app.view_functions:
 
@@ -206,6 +262,102 @@ class SXNGPlugin(Plugin):
                 resp = flask.Response(js_bytes, mimetype="application/javascript")
                 resp.set_etag(js_etag)
                 resp.headers["Cache-Control"] = "public, max-age=86400"
+                return resp
+
+            @app.route("/tailor/static/icons/<icon_name>", methods=["GET"], endpoint="tailor_pwa_icon")
+            def tailor_pwa_icon(icon_name: str):
+                entry = icon_blobs.get(icon_name)
+                if entry is None:
+                    flask.abort(404)
+                raw_icon, mime, etag = entry
+                if flask.request.if_none_match and etag in flask.request.if_none_match:
+                    return flask.Response(status=304)
+                resp = flask.Response(raw_icon, mimetype=mime)
+                resp.set_etag(etag)
+                resp.headers["Cache-Control"] = "public, max-age=604800"
+                return resp
+
+            @app.route("/tailor/manifest.webmanifest", methods=["GET"], endpoint="tailor_pwa_manifest")
+            def tailor_pwa_manifest():
+                req_theme = str(flask.request.args.get("theme") or "").strip()
+                req_style = str(flask.request.args.get("style") or "").strip()
+                if not req_theme and hasattr(sxng_request, "preferences"):
+                    req_theme = str(sxng_request.preferences.get_value("theme") or "")
+                if not req_style and hasattr(sxng_request, "preferences"):
+                    req_style = str(sxng_request.preferences.get_value("simple_style") or "dark")
+                pal = palette_bg_colors.get(req_theme) or next(iter(palette_bg_colors.values()), {"dark": "#19191b", "black": "#0e0e10", "light": "#fcfcfa"})
+                bg = pal["light"] if req_style == "light" else (pal["black"] if req_style == "black" else pal["dark"])
+
+                app_prefix = flask.url_for("index")
+                inst_name = str(webapp.settings.get("general", {}).get("instance_name") or "SearXNG").strip() or "SearXNG"
+
+                def _ic_url(fname: str) -> str:
+                    et = icon_blobs[fname][2] if fname in icon_blobs else sw_version
+                    return f"{app_prefix}tailor/static/icons/{fname}?v={et}"
+
+                icons_list: list[dict[str, str]] = []
+                if "icon-192.png" in icon_blobs:
+                    icons_list.append({"src": _ic_url("icon-192.png"), "sizes": "192x192", "type": "image/png", "purpose": "any"})
+                if "icon-512.png" in icon_blobs:
+                    icons_list.append({"src": _ic_url("icon-512.png"), "sizes": "512x512", "type": "image/png", "purpose": "any"})
+                if "icon-maskable-512.png" in icon_blobs:
+                    icons_list.append({"src": _ic_url("icon-maskable-512.png"), "sizes": "512x512", "type": "image/png", "purpose": "maskable"})
+                if "icon.svg" in icon_blobs:
+                    icons_list.append({"src": _ic_url("icon.svg"), "sizes": "any", "type": "image/svg+xml", "purpose": "any"})
+
+                shortcut_icons = (
+                    [{"src": _ic_url("icon-192.png"), "sizes": "192x192", "type": "image/png"}]
+                    if "icon-192.png" in icon_blobs
+                    else []
+                )
+                manifest_obj = {
+                    "id": app_prefix,
+                    "name": inst_name,
+                    "short_name": inst_name,
+                    "description": f"{inst_name} — private metasearch",
+                    "start_url": app_prefix,
+                    "scope": app_prefix,
+                    "display": "standalone",
+                    "orientation": "any",
+                    "background_color": bg,
+                    "theme_color": bg,
+                    "categories": ["utilities", "productivity"],
+                    "icons": icons_list,
+                    "shortcuts": [
+                        {
+                            "name": "New Search",
+                            "short_name": "Search",
+                            "url": app_prefix,
+                            "icons": shortcut_icons,
+                        },
+                        {
+                            "name": "Preferences",
+                            "short_name": "Settings",
+                            "url": flask.url_for("preferences"),
+                            "icons": shortcut_icons,
+                        },
+                    ],
+                }
+                body = json.dumps(manifest_obj, indent=2).encode("utf-8")
+                etag = hashlib.sha256(body).hexdigest()[:10]
+                if flask.request.if_none_match and etag in flask.request.if_none_match:
+                    return flask.Response(status=304)
+                resp = flask.Response(body, mimetype="application/manifest+json")
+                resp.set_etag(etag)
+                resp.headers["Cache-Control"] = "public, max-age=3600"
+                return resp
+
+            @app.route("/tailor/sw.js", methods=["GET"], endpoint="tailor_pwa_sw")
+            def tailor_pwa_sw():
+                if not sw_template:
+                    flask.abort(404)
+                app_prefix = flask.url_for("index")
+                rendered = sw_template.replace("__TAILOR_SW_VERSION__", sw_version).replace(
+                    "__TAILOR_APP_PREFIX__", app_prefix
+                )
+                resp = flask.Response(rendered.encode("utf-8"), mimetype="application/javascript")
+                resp.headers["Service-Worker-Allowed"] = app_prefix
+                resp.headers["Cache-Control"] = "no-cache, max-age=0"
                 return resp
 
             orig_custom_url_for = webapp.custom_url_for
@@ -301,6 +453,22 @@ class SXNGPlugin(Plugin):
                         ai_ready = is_ai_ready_for_request(app)
                     except Exception:
                         ai_ready = False
+
+                cur_theme = "tailor"
+                cur_style = "dark"
+                if hasattr(sxng_request, "preferences"):
+                    cur_theme = str(sxng_request.preferences.get_value("theme") or "tailor")
+                    cur_style = str(sxng_request.preferences.get_value("simple_style") or "dark")
+                pal = palette_bg_colors.get(cur_theme) or next(
+                    iter(palette_bg_colors.values()),
+                    {"dark": "#19191b", "black": "#0e0e10", "light": "#fcfcfa"},
+                )
+                app_prefix = flask.url_for("index")
+
+                def _ic(fname: str) -> str:
+                    et = icon_blobs[fname][2] if fname in icon_blobs else sw_version
+                    return f"{app_prefix}tailor/static/icons/{fname}?v={et}"
+
                 return {
                     "tailor_themes": list(theme_names),
                     "tailor_has_domains": "tailor_domains_get" in app.view_functions,
@@ -308,6 +476,14 @@ class SXNGPlugin(Plugin):
                     "tailor_has_ai": ai_registered,
                     "tailor_ai_enabled": ai_active,
                     "tailor_ai_ready": ai_ready,
+                    "tailor_pwa_style": cur_style,
+                    "tailor_pwa_bg_dark": pal["black"] if cur_style == "black" else pal["dark"],
+                    "tailor_pwa_bg_light": pal["light"],
+                    "tailor_pwa_manifest_url": f"{app_prefix}tailor/manifest.webmanifest?theme={cur_theme}&style={cur_style}",
+                    "tailor_pwa_sw_url": f"{app_prefix}tailor/sw.js",
+                    "tailor_pwa_apple_icon": _ic("apple-touch-icon.png"),
+                    "tailor_pwa_icon_svg": _ic("icon.svg"),
+                    "tailor_pwa_icon_192": _ic("icon-192.png"),
                 }
 
         return True

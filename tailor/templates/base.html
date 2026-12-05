@@ -7,7 +7,23 @@
   <meta name="generator" content="searxng/{{ searxng_version }}">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noarchive">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  {% set _pwa_style = tailor_pwa_style | default('dark') %}
+  {% set _pwa_dark = tailor_pwa_bg_dark | default('#19191b') %}
+  {% set _pwa_light = tailor_pwa_bg_light | default('#fcfcfa') %}
+  {% if _pwa_style == 'light' %}
+  <meta name="theme-color" content="{{ _pwa_light }}">
+  {% elif _pwa_style == 'auto' %}
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="{{ _pwa_dark }}">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="{{ _pwa_light }}">
+  {% else %}
+  <meta name="theme-color" content="{{ _pwa_dark }}">
+  {% endif %}
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="{% if _pwa_style == 'light' %}default{% else %}black-translucent{% endif %}">
+  <meta name="apple-mobile-web-app-title" content="{{ instance_name }}">
+  <meta name="application-name" content="{{ instance_name }}">
   <title>{% block title %}{% endblock %}{{ instance_name }}</title>
   <script type="module" src="{{ url_for('static', filename='sxng-core.min.js') }}" client_settings="{{ client_settings }}"></script>
   {% block meta %}{% endblock %}
@@ -26,12 +42,12 @@
   {% block head %}
   <link title="{{ instance_name }}" type="application/opensearchdescription+xml" rel="search" href="{{ opensearch_url }}">
   {% endblock %}
-  <link rel="icon" href="{{ url_for('static', filename='img/favicon.png') }}" sizes="any">
-  <link rel="icon" href="{{ url_for('static', filename='img/favicon.svg') }}" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="{{ url_for('static', filename='img/favicon.png') }}">
-  <link rel="manifest" href="{{ url_for('manifest') }}" />
+  <link rel="icon" href="{{ tailor_pwa_icon_192 | default(url_for('static', filename='img/favicon.png')) }}" type="image/png" sizes="192x192">
+  <link rel="icon" href="{{ tailor_pwa_icon_svg | default(url_for('static', filename='img/favicon.svg')) }}" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ tailor_pwa_apple_icon | default(url_for('static', filename='img/favicon.png')) }}">
+  <link rel="manifest" href="{{ tailor_pwa_manifest_url | default(url_for('manifest')) }}" crossorigin="use-credentials" />
 </head>
-<body class="{{ endpoint }}_endpoint tailor-body">
+<body class="{{ endpoint }}_endpoint tailor-body" data-sw-url="{{ tailor_pwa_sw_url | default('') }}" data-sw-scope="{{ url_for('index') }}">
   <main id="main_{{ self._TemplateReference__context.name|replace('__TAILOR_THEME__/', '')|replace('.html', '') }}" class="{{ body_class }}">
     {% if errors %}
       <div class="dialog-error" role="alert">
@@ -137,6 +153,9 @@
           </label>
           <button type="submit" id="tailor-auth-submit" class="tailor-primary-btn">Sign In</button>
         </form>
+        <div class="tailor-pwa-guest-row" data-pwa-install-wrap>
+          <button type="button" class="tailor-ghost-btn tailor-pwa-guest-btn" data-install-pwa="1"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:5px"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01M12 7v6m-2.5-2.5L12 13l2.5-2.5"/></svg>Install as mobile or desktop app</button>
+        </div>
       </div>
 
       <div id="tailor-acct-authed" {% if not tailor_account %}hidden{% endif %}>
@@ -168,6 +187,10 @@
             <span id="tailor-sync-ai-meta" class="tailor-sync-card-meta">Configure OpenAI endpoint &amp; model</span>
           </button>
           {% endif %}
+          <button type="button" class="tailor-sync-card" data-install-pwa="1" data-pwa-install-wrap>
+            <span class="tailor-sync-card-title"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:4px"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01M12 7v6m-2.5-2.5L12 13l2.5-2.5"/></svg>Install App</span>
+            <span id="tailor-sync-pwa-meta" class="tailor-sync-card-meta">Add to Android, iPhone, or desktop</span>
+          </button>
         </div>
 
         <div class="tailor-bangs-section">
@@ -247,6 +270,17 @@
     </div>
   </div>
   {% endif %}
+
+  <div id="tailor-pwa-modal" class="tailor-modal-backdrop" hidden>
+    <div class="tailor-modal tailor-pwa-modal-box" role="dialog" aria-modal="true" aria-labelledby="tailor-pwa-title">
+      <div class="tailor-modal-header">
+        <h2 id="tailor-pwa-title"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-3px;margin-right:6px"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01M12 7v6m-2.5-2.5L12 13l2.5-2.5"/></svg>Install Web App</h2>
+        <button type="button" class="tailor-modal-close" data-close-pwa="1" aria-label="Close">×</button>
+      </div>
+      <p class="tailor-modal-sub">Launch {{ instance_name }} full-screen from your home screen or app drawer like a native app.</p>
+      <div id="tailor-pwa-steps" class="tailor-pwa-steps"></div>
+    </div>
+  </div>
 
   <script defer src="{{ url_for('static', filename='tailor.js') }}"></script>
 </body>

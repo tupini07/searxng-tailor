@@ -428,6 +428,8 @@
       if (accountModal) accountModal.hidden = true;
       const aiModalEl = document.getElementById("tailor-ai-modal");
       if (aiModalEl) aiModalEl.hidden = true;
+      const pwaModalEl = document.getElementById("tailor-pwa-modal");
+      if (pwaModalEl) pwaModalEl.hidden = true;
     }
   });
 
@@ -1352,4 +1354,154 @@
   } else if (aiModal) {
     fetchAiConfig();
   }
+
+  /* === Progressive Web App (Service Worker, Standalone Detection & Install Helper) === */
+  const isStandalonePwa = () =>
+    Boolean(
+      (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
+        window.navigator.standalone === true
+    );
+
+  if (isStandalonePwa()) {
+    document.documentElement.classList.add("is-standalone");
+  }
+
+  const swUrl = document.body?.getAttribute("data-sw-url") || "";
+  const swScope = document.body?.getAttribute("data-sw-scope") || "/";
+  if (swUrl && "serviceWorker" in navigator && window.isSecureContext) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register(swUrl, { scope: swScope }).catch(() => {});
+    });
+  }
+
+  let deferredInstallPrompt = null;
+  const pwaModal = document.getElementById("tailor-pwa-modal");
+  const pwaSteps = document.getElementById("tailor-pwa-steps");
+
+  const syncPwaInstallUi = () => {
+    const standalone = isStandalonePwa();
+    document.querySelectorAll("[data-pwa-install-wrap]").forEach((el) => {
+      el.hidden = standalone;
+    });
+    const metaEl = document.getElementById("tailor-sync-pwa-meta");
+    if (metaEl) {
+      metaEl.textContent = deferredInstallPrompt
+        ? "One-tap install available"
+        : "Add to Android, iPhone, or desktop";
+    }
+  };
+
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    syncPwaInstallUi();
+  });
+
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    if (pwaModal) pwaModal.hidden = true;
+    document.documentElement.classList.add("is-standalone");
+    syncPwaInstallUi();
+  });
+
+  const renderPwaSteps = () => {
+    if (!pwaSteps) return;
+    const ua = navigator.userAgent || "";
+    const isIos = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const isAndroid = /Android/i.test(ua);
+    const insecureHttp = window.location.protocol === "http:" && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1";
+
+    const items = [
+      {
+        key: "ios",
+        active: isIos,
+        title: "iPhone & iPad (Safari)",
+        steps: [
+          "Tap the <strong>Share</strong> button (square with upward arrow) in Safari.",
+          "Scroll down and tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.",
+        ],
+        note: "",
+      },
+      {
+        key: "android",
+        active: isAndroid,
+        title: "Android (Chrome / Brave / Firefox)",
+        steps: [
+          "Tap the browser's <strong>⋮</strong> menu in the corner.",
+          "Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.",
+        ],
+        note: insecureHttp
+          ? "Tip: Accessed over plain HTTP — Android adds a home-screen shortcut. Serving over HTTPS (e.g. Tailscale HTTPS) unlocks full standalone app install without an address bar."
+          : "",
+      },
+      {
+        key: "desktop",
+        active: !isIos && !isAndroid,
+        title: "Desktop (Chrome, Edge, or Safari)",
+        steps: [
+          "Click the <strong>Install</strong> icon on the right side of the address bar (or <strong>File → Add to Dock</strong> in macOS Safari).",
+        ],
+        note: "",
+      },
+    ];
+
+    items.sort((a, b) => Number(b.active) - Number(a.active));
+    pwaSteps.innerHTML = items
+      .map(
+        (it) => `
+      <div class="tailor-pwa-platform${it.active ? " is-current" : ""}">
+        <div class="tailor-pwa-platform-head">
+          <span>${it.title}</span>
+          ${it.active ? '<span class="tailor-pwa-badge">This device</span>' : ""}
+        </div>
+        <ol>${it.steps.map((s) => `<li>${s}</li>`).join("")}</ol>
+        ${it.note ? `<div class="tailor-pwa-note">${it.note}</div>` : ""}
+      </div>`
+      )
+      .join("");
+  };
+
+  document.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-install-pwa]")) {
+      e.preventDefault();
+      if (deferredInstallPrompt) {
+        const promptEvt = deferredInstallPrompt;
+        deferredInstallPrompt = null;
+        try {
+          await promptEvt.prompt();
+        } catch (_) {}
+        syncPwaInstallUi();
+        return;
+      }
+      closePopover();
+      if (domainsModal) domainsModal.hidden = true;
+      if (accountModal) accountModal.hidden = true;
+      if (aiModal) aiModal.hidden = true;
+      if (pwaModal) {
+        renderPwaSteps();
+        pwaModal.hidden = false;
+      }
+      return;
+    }
+    if (e.target.closest("[data-close-pwa]") || e.target === pwaModal) {
+      if (pwaModal) pwaModal.hidden = true;
+    }
+  });
+
+  if (document.body.classList.contains("preferences_endpoint") && !isStandalonePwa()) {
+    const styleFieldset = document.querySelector('select[name="simple_style"]')?.closest("fieldset");
+    if (styleFieldset && styleFieldset.parentNode) {
+      const fs = document.createElement("fieldset");
+      fs.setAttribute("data-pwa-install-wrap", "1");
+      fs.innerHTML =
+        "<legend>Web App</legend>" +
+        '<div class="value"><button type="button" class="tailor-pref-ai-cfg-btn" data-install-pwa="1" style="margin-top:0">' +
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:5px"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01M12 7v6m-2.5-2.5L12 13l2.5-2.5"/></svg>' +
+        "Install App</button></div>" +
+        '<div class="description">Add to your Android, iPhone, or desktop home screen</div>';
+      styleFieldset.insertAdjacentElement("afterend", fs);
+    }
+  }
+
+  syncPwaInstallUi();
 })();

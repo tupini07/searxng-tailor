@@ -18,6 +18,7 @@ Each plugin in `tailor` is modular—enable all four or pick only the pieces you
 - **Clean Themes & Redesigned Settings (`searx.plugins.tailor.theme.SXNGPlugin`)**
   - Ships two multi-variant themes out of the box—**Tailor** (warm charcoal dark / warm paper light / system auto) and **Catppuccin** (Mocha dark / Latte light / system auto).
   - Streamlined search results with inline favicons, readable breadcrumb URLs, decluttered headers, and a redesigned card-and-switch Preferences UI.
+  - **Installable Mobile & Desktop Web App (PWA):** theme-aware Web App Manifest (`192×192`, `512×512`, maskable, and `180×180` Apple touch icons), iOS/Android standalone status-bar & safe-area inset support, and a privacy-preserving Service Worker that caches only static UI assets with an offline fallback screen.
   - Mobile-first search bar and full-screen autocomplete sheet without horizontal overflow.
   - Synthesizes theme templates against your running SearXNG container at startup so upstream engine, locale, and preference updates keep working automatically.
 - **Quick Answer AI (`searx.plugins.tailor.ai.SXNGPlugin`)**
