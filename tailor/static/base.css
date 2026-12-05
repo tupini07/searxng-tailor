@@ -43,6 +43,8 @@ body.tailor-body {
   --color-result-border: var(--tailor-subtle-border);
   --color-result-url-font: var(--tailor-crumb);
   --color-result-vim-selected: var(--tailor-bg-elev);
+  --color-favicon-background-color: transparent;
+  --color-favicon-border-color: transparent;
   --color-result-vim-arrow: var(--tailor-accent);
   --color-result-description-highlight-font: var(--tailor-highlight);
   --color-result-link-font: var(--tailor-title);
@@ -826,11 +828,15 @@ body.results_endpoint article.result a.url_header .favicon {
   display: inline-flex !important;
   align-items: center;
   justify-content: center;
+  background: transparent !important;
 }
-body.results_endpoint article.result a.url_header .favicon img {
+body.results_endpoint article.result a.url_header .favicon img,
+body.tailor-body .favicon img {
   width: 16px !important;
   height: 16px !important;
   border-radius: 3px;
+  background: transparent !important;
+  border: none !important;
   object-fit: contain;
   display: block;
 }
