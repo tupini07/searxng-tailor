@@ -40,6 +40,19 @@
       el.classList.toggle("is-boosted", st === "boost");
       el.classList.toggle("is-lowered", st === "lower");
     });
+    document.querySelectorAll(".tailor-infobox-links").forEach((wrap) => {
+      let visibleCount = 0;
+      wrap.querySelectorAll("a[href]").forEach((a) => {
+        let linkHost = "";
+        try {
+          linkHost = normHost(new URL(a.href, window.location.origin).hostname);
+        } catch (_) {}
+        const blocked = linkHost && getStatus(linkHost) === "block";
+        a.hidden = Boolean(blocked);
+        if (!blocked) visibleCount += 1;
+      });
+      wrap.hidden = visibleCount === 0;
+    });
   };
 
   const updateDomainSummary = () => {

@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import typing as t
+import urllib.parse
 
 import flask
 from flask_babel import gettext
@@ -112,6 +113,54 @@ def _matches(host: str, domain_set: set[str]) -> bool:
     return False
 
 
+def _host_from_url(raw_url: t.Any) -> str:
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return ""
+    try:
+        return _norm_host(urllib.parse.urlparse(raw_url.strip()).netloc)
+    except Exception:
+        return ""
+
+
+def _filter_infobox(infobox: dict[str, t.Any], blocked: set[str]) -> bool:
+    """Strip blocked URLs from an infobox in-place; return False if the whole infobox should be dropped."""
+    if not blocked:
+        return True
+
+    raw_urls = infobox.get("urls")
+    had_urls = bool(raw_urls)
+    if isinstance(raw_urls, list):
+        infobox["urls"] = [
+            item
+            for item in raw_urls
+            if not (isinstance(item, dict) and _matches(_host_from_url(item.get("url")), blocked))
+        ]
+
+    related = infobox.get("relatedTopics")
+    if isinstance(related, list):
+        cleaned_topics = []
+        for topic in related:
+            if not isinstance(topic, dict):
+                continue
+            t_urls = topic.get("urls")
+            if isinstance(t_urls, list):
+                topic["urls"] = [
+                    u for u in t_urls if not (isinstance(u, dict) and _matches(_host_from_url(u.get("url")), blocked))
+                ]
+                if not topic["urls"] and not topic.get("suggestions"):
+                    continue
+            cleaned_topics.append(topic)
+        infobox["relatedTopics"] = cleaned_topics
+
+    id_host = _host_from_url(infobox.get("id")) or _host_from_url(infobox.get("url"))
+    remaining_urls = infobox.get("urls") or []
+    if id_host and _matches(id_host, blocked) and not remaining_urls:
+        return False
+    if had_urls and not remaining_urls and not infobox.get("attributes") and not infobox.get("content"):
+        return False
+    return True
+
+
 class SXNGPlugin(Plugin):
     """Block, lower, or boost domains in search results."""
 
@@ -189,13 +238,17 @@ class SXNGPlugin(Plugin):
         return True
 
     def on_result(self, request: "SXNG_Request", search: "SearchWithPlugins", result: "Result") -> bool:
+        rules, _ = _effective_rules()
+
+        if isinstance(result, dict) and "infobox" in result:
+            return _filter_infobox(result, rules["blocked"])
+
         parsed = getattr(result, "parsed_url", None)
         if not parsed or not parsed.netloc:
             if isinstance(result, MainResult) and getattr(result, "url", ""):
                 return False
             return True
         host = _norm_host(parsed.netloc)
-        rules, _ = _effective_rules()
 
         if _matches(host, rules["blocked"]):
             return False
@@ -207,3 +260,12 @@ class SXNGPlugin(Plugin):
                 result.priority = "low"
 
         return True
+
+    def post_search(self, request: "SXNG_Request", search: "SearchWithPlugins") -> None:
+        rules, _ = _effective_rules()
+        if not rules["blocked"]:
+            return None
+        rc = getattr(search, "result_container", None)
+        if rc is not None and getattr(rc, "infoboxes", None):
+            rc.infoboxes = [ib for ib in rc.infoboxes if _filter_infobox(ib, rules["blocked"])]
+        return None
