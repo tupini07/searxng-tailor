@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Quick Answer (AI) plugin for SearXNG — streams grounded LLM answers with inline citations."""
 
+from contextlib import closing
 from datetime import datetime, timezone
 import ipaddress
 import json
@@ -18,6 +19,11 @@ import flask
 from flask_babel import gettext
 
 from searx.plugins import Plugin, PluginInfo
+
+try:
+    import curl_cffi.requests as _curl_requests
+except ImportError:
+    _curl_requests = None  # type: ignore[assignment]
 
 if t.TYPE_CHECKING:
     from searx.extended_types import SXNG_Request
@@ -309,6 +315,63 @@ def _sse_pack(payload: dict[str, t.Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def _iter_upstream_events(
+    url: str,
+    payload: dict[str, t.Any],
+    headers: dict[str, str],
+    *,
+    timeout: int,
+    allow_redirects: bool,
+) -> t.Iterator[tuple[str, bytes | str]]:
+    """Yield ('line', bytes), ('json', bytes), or ('error', str) from upstream chat/completions."""
+    body = json.dumps(payload).encode("utf-8")
+    if _curl_requests is not None:
+        resp = _curl_requests.post(
+            url,
+            data=body,
+            headers=headers,
+            stream=True,
+            timeout=timeout,
+            allow_redirects=allow_redirects,
+        )
+        try:
+            if resp.status_code >= 400:
+                buf = bytearray()
+                for chunk in resp.iter_content(chunk_size=4096):
+                    buf.extend(chunk)
+                    if len(buf) >= 16384:
+                        break
+                yield ("error", _extract_upstream_error(bytes(buf), int(resp.status_code)))
+                return
+            ctype = (resp.headers.get("content-type") or "").lower()
+            if "text/event-stream" not in ctype:
+                buf = bytearray()
+                for chunk in resp.iter_content(chunk_size=8192):
+                    buf.extend(chunk)
+                    if len(buf) >= 524288:
+                        break
+                yield ("json", bytes(buf))
+                return
+            for raw_line in resp.iter_lines():
+                yield ("line", raw_line if isinstance(raw_line, bytes) else str(raw_line).encode("utf-8"))
+        finally:
+            resp.close()
+        return
+
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    ctx = ssl.create_default_context()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if "text/event-stream" not in ctype:
+                yield ("json", resp.read(524288))
+                return
+            for raw_line in resp:
+                yield ("line", raw_line)
+    except urllib.error.HTTPError as exc:
+        yield ("error", _extract_upstream_error(exc.read(16384), int(exc.code)))
+
+
 class SXNGPlugin(Plugin):
     """Stream grounded OpenAI-compatible Quick Answers on `?` queries or button click."""
 
@@ -442,64 +505,67 @@ class SXNGPlugin(Plugin):
             data = flask.request.get_json(silent=True) or {}
             t0 = time.monotonic()
             try:
-                endpoint_url, api_key, model, _, _ = _resolve_runtime_credentials(data)
+                endpoint_url, api_key, model, _, allow_private = _resolve_runtime_credentials(data)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
 
-            body = json.dumps(
-                {
-                    "model": model,
-                    "messages": [{"role": "user", "content": "Reply with OK."}],
-                    "max_completion_tokens": 16,
-                    "stream": False,
-                }
-            ).encode("utf-8")
-            req = urllib.request.Request(
-                endpoint_url,
-                data=body,
-                headers=_build_headers(endpoint_url, api_key),
-                method="POST",
-            )
-            ctx = ssl.create_default_context()
+            headers = _build_headers(endpoint_url, api_key)
+            returned_model = model
+            got_valid_response = False
             try:
-                with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
-                    raw = resp.read(65536)
-            except urllib.error.HTTPError as exc:
-                # Retry without max_completion_tokens for older OpenAI-compatible servers
-                if exc.code == 400:
-                    fallback_body = json.dumps(
-                        {
-                            "model": model,
-                            "messages": [{"role": "user", "content": "Reply with OK."}],
-                            "stream": False,
-                        }
-                    ).encode("utf-8")
-                    req2 = urllib.request.Request(
-                        endpoint_url,
-                        data=fallback_body,
-                        headers=_build_headers(endpoint_url, api_key),
-                        method="POST",
-                    )
-                    try:
-                        with urllib.request.urlopen(req2, timeout=15, context=ctx) as resp2:
-                            raw = resp2.read(65536)
-                    except urllib.error.HTTPError as exc2:
-                        return flask.jsonify({"error": _extract_upstream_error(exc2.read(16384), exc2.code)}), 502
-                    except Exception as exc2:
-                        return flask.jsonify({"error": f"Connection failed: {exc2}"}), 502
-                else:
-                    return flask.jsonify({"error": _extract_upstream_error(exc.read(16384), exc.code)}), 502
+                gen = _iter_upstream_events(
+                    endpoint_url,
+                    {
+                        "model": model,
+                        "messages": [{"role": "user", "content": "Reply with only OK."}],
+                        "stream": True,
+                    },
+                    headers,
+                    timeout=20,
+                    allow_redirects=allow_private,
+                )
+                with closing(gen) as events:
+                    for kind, item in events:
+                        if kind == "error":
+                            return flask.jsonify({"error": str(item)}), 502
+                        raw_bytes = item if isinstance(item, bytes) else str(item).encode("utf-8")
+                        if kind == "json":
+                            parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+                            if isinstance(parsed, dict):
+                                if parsed.get("error"):
+                                    return flask.jsonify({"error": _extract_upstream_error(raw_bytes, 502)}), 502
+                                if parsed.get("model"):
+                                    returned_model = str(parsed["model"])
+                                got_valid_response = True
+                            break
+                        line = raw_bytes.decode("utf-8", errors="replace").strip()
+                        if not line or line.startswith(":") or not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            got_valid_response = True
+                            break
+                        try:
+                            chunk_obj = json.loads(data_str)
+                        except Exception:
+                            continue
+                        if isinstance(chunk_obj, dict):
+                            if chunk_obj.get("error"):
+                                err = chunk_obj["error"]
+                                msg = err.get("message") if isinstance(err, dict) else str(err)
+                                return flask.jsonify({"error": msg or "Upstream stream error"}), 502
+                            if chunk_obj.get("model"):
+                                returned_model = str(chunk_obj["model"])
+                            if "choices" in chunk_obj or _extract_delta_text(chunk_obj):
+                                got_valid_response = True
+                                break
             except Exception as exc:
                 return flask.jsonify({"error": f"Connection failed: {exc}"}), 502
 
+            if not got_valid_response:
+                return flask.jsonify({"error": "Endpoint closed connection without returning a valid completion."}), 502
+
             latency_ms = int((time.monotonic() - t0) * 1000)
-            returned_model = model
-            try:
-                parsed = json.loads(raw.decode("utf-8", errors="replace"))
-                if isinstance(parsed, dict) and parsed.get("model"):
-                    returned_model = str(parsed["model"])
-            except Exception:
-                pass
             return flask.jsonify({"ok": True, "model": returned_model, "latency_ms": latency_ms})
 
         @app.route("/tailor/ai/answer", methods=["POST"], endpoint="tailor_ai_answer")
@@ -518,39 +584,36 @@ class SXNGPlugin(Plugin):
                 return flask.jsonify({"error": "Empty query"}), 400
 
             try:
-                endpoint_url, api_key, model, max_results, _ = _resolve_runtime_credentials(data)
+                endpoint_url, api_key, model, max_results, allow_private = _resolve_runtime_credentials(data)
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc), "needs_config": True}), 400
 
             sources = _sanitize_sources(data.get("results"), max_results)
             messages = _build_messages(query, sources)
-            payload_bytes = json.dumps(
-                {
-                    "model": model,
-                    "messages": messages,
-                    "stream": True,
-                }
-            ).encode("utf-8")
-
-            upstream_req = urllib.request.Request(
-                endpoint_url,
-                data=payload_bytes,
-                headers=_build_headers(endpoint_url, api_key),
-                method="POST",
-            )
-            ssl_ctx = ssl.create_default_context()
+            headers = _build_headers(endpoint_url, api_key)
+            req_payload = {
+                "model": model,
+                "messages": messages,
+                "stream": True,
+            }
 
             def _stream() -> t.Iterator[str]:
                 yield _sse_pack({"type": "meta", "model": model, "sources": sources})
                 try:
-                    with urllib.request.urlopen(
-                        upstream_req, timeout=REQUEST_TIMEOUT_SECONDS, context=ssl_ctx
-                    ) as resp:
-                        ctype = (resp.headers.get("Content-Type") or "").lower()
-                        if "text/event-stream" not in ctype:
-                            raw_json = resp.read(524288).decode("utf-8", errors="replace")
+                    for kind, item in _iter_upstream_events(
+                        endpoint_url,
+                        req_payload,
+                        headers,
+                        timeout=REQUEST_TIMEOUT_SECONDS,
+                        allow_redirects=allow_private,
+                    ):
+                        if kind == "error":
+                            yield _sse_pack({"type": "error", "error": str(item)})
+                            return
+                        if kind == "json":
+                            raw_bytes = item if isinstance(item, bytes) else str(item).encode("utf-8")
                             try:
-                                obj = json.loads(raw_json)
+                                obj = json.loads(raw_bytes.decode("utf-8", errors="replace"))
                             except Exception:
                                 yield _sse_pack({"type": "error", "error": "Unexpected non-JSON response from endpoint"})
                                 return
@@ -560,34 +623,31 @@ class SXNGPlugin(Plugin):
                             yield _sse_pack({"type": "done"})
                             return
 
-                        for raw_line in resp:
-                            line = raw_line.decode("utf-8", errors="replace").strip()
-                            if not line or line.startswith(":"):
-                                continue
-                            if not line.startswith("data:"):
-                                continue
-                            data_str = line[5:].strip()
-                            if data_str == "[DONE]":
-                                break
-                            try:
-                                chunk_obj = json.loads(data_str)
-                            except Exception:
-                                continue
-                            if not isinstance(chunk_obj, dict):
-                                continue
-                            if chunk_obj.get("error"):
-                                err = chunk_obj["error"]
-                                msg = err.get("message") if isinstance(err, dict) else str(err)
-                                yield _sse_pack({"type": "error", "error": msg or "Upstream stream error"})
-                                return
-                            piece = _extract_delta_text(chunk_obj)
-                            if piece:
-                                yield _sse_pack({"type": "delta", "text": piece})
+                        raw_bytes = item if isinstance(item, bytes) else str(item).encode("utf-8")
+                        line = raw_bytes.decode("utf-8", errors="replace").strip()
+                        if not line or line.startswith(":"):
+                            continue
+                        if not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk_obj = json.loads(data_str)
+                        except Exception:
+                            continue
+                        if not isinstance(chunk_obj, dict):
+                            continue
+                        if chunk_obj.get("error"):
+                            err = chunk_obj["error"]
+                            msg = err.get("message") if isinstance(err, dict) else str(err)
+                            yield _sse_pack({"type": "error", "error": msg or "Upstream stream error"})
+                            return
+                        piece = _extract_delta_text(chunk_obj)
+                        if piece:
+                            yield _sse_pack({"type": "delta", "text": piece})
 
                     yield _sse_pack({"type": "done"})
-                except urllib.error.HTTPError as exc:
-                    err_msg = _extract_upstream_error(exc.read(16384), exc.code)
-                    yield _sse_pack({"type": "error", "error": err_msg})
                 except Exception as exc:
                     yield _sse_pack({"type": "error", "error": f"Request failed: {exc}"})
 
