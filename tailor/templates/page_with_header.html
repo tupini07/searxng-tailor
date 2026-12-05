@@ -1,0 +1,13 @@
+{%- set body_class = "page_with_header" -%}
+{%- extends "__TAILOR_THEME__/base.html" -%}
+{%- block header -%}
+  <header class="tailor-subpage-header">
+    <div class="tailor-subpage-left">
+      <a class="tailor-subpage-brand" href="{{ url_for('index') }}" title="{{ _('Display the front page') }}">
+        <span class="tailor-wordmark-sm">searx<span class="tailor-dot">.</span></span>
+      </a>
+      <span class="tailor-subpage-sep" aria-hidden="true">/</span>
+      <span class="tailor-subpage-title">{{ _('Settings') if endpoint == 'preferences' else instance_name }}</span>
+    </div>
+  </header>
+{%- endblock -%}

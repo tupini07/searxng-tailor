@@ -1,0 +1,34 @@
+<aside class="infobox tailor-infobox" aria-label="{{ infobox.infobox }}">
+  <div class="tailor-infobox-head">
+    {%- if infobox.img_src -%}
+      <img class="tailor-infobox-img" src="{{ image_proxify(infobox.img_src) }}" title="{{ infobox.infobox|striptags }}" alt="{{ infobox.infobox|striptags }}">
+    {%- endif -%}
+    <div class="tailor-infobox-titles">
+      <h2 class="title"><bdi>{{ infobox.infobox }}</bdi></h2>
+    </div>
+  </div>
+  {%- if infobox.content -%}
+    <p class="tailor-infobox-desc"><bdi>{{ infobox.content | safe }}</bdi></p>
+  {%- endif -%}
+  {%- if infobox.urls -%}
+    <div class="tailor-infobox-links">
+      {%- for url in infobox.urls -%}
+        <a href="{{ url.url }}" {%- if results_on_new_tab -%}target="_blank" rel="noopener noreferrer"{%- else -%}rel="noreferrer"{%- endif -%}>{{ url.title }} ↗</a>
+      {%- endfor -%}
+    </div>
+  {%- endif -%}
+  {%- if infobox.attributes -%}
+    <div class="attributes tailor-infobox-attrs">
+      {%- for attribute in infobox.attributes -%}
+        <dl>
+          <dt><bdi>{{ attribute.label }}</bdi></dt>
+          {%- if attribute.image -%}
+            <dd><img src="{{ image_proxify(attribute.image.src) }}" alt="{{ attribute.image.alt }}"></dd>
+          {%- else -%}
+            <dd><bdi>{{ attribute.value }}</bdi></dd>
+          {%- endif -%}
+        </dl>
+      {%- endfor -%}
+    </div>
+  {%- endif -%}
+</aside>

@@ -1,0 +1,94 @@
+{% from '__TAILOR_THEME__/icons.html' import icon_small %}
+
+{% macro draw_favicon(favicon) -%}
+  <img width="15" height="15" class="favicon" src="{{ url_for('static', filename='themes/simple/img/icons/' + favicon + '.png') }}" alt="{{ favicon }}">
+{%- endmacro %}
+
+{% macro result_open_link(url, classes='') -%}
+  <a href="{{ url }}" {% if classes %}class="{{ classes }}" {% endif %}{% if results_on_new_tab %}target="_blank" rel="noopener noreferrer"{% else %}rel="noreferrer"{% endif %}>
+{%- endmacro %}
+
+{%- macro result_close_link() -%}
+  </a>
+{%- endmacro %}
+
+{%- macro result_link(url, title, classes='') -%}
+  {{ result_open_link(url, classes) }}{{ title }}{{ result_close_link() }}
+{%- endmacro -%}
+
+{% macro result_thumbnail(result, image_proxify) -%}
+  {%- if result.thumbnail -%}
+  {%- set thumb_src = image_proxify(result.thumbnail) -%}
+  {{ result_open_link(result.url, classes='thumbnail_link') -}}
+  <img class="thumbnail_bg" src="{{ thumb_src }}" alt="" aria-hidden="true"><img class="thumbnail" src="{{ thumb_src }}" alt="" loading="lazy">{%- if result.length -%}<span class="thumbnail_length">{{ result.length }}</span>{%- endif -%}
+  {{- result_close_link() -}}
+  {%- endif -%}
+{%- endmacro -%}
+
+{% macro result_header(result, favicons, image_proxify, thumbnail=False) -%}
+{%- set raw_netloc = (result.parsed_url.netloc or '') | lower -%}
+{%- set clean_host = raw_netloc[4:] if raw_netloc.startswith('www.') else raw_netloc -%}
+{%- set raw_path = (result.parsed_url.path or '').strip('/') -%}
+<article class="result {% if result['template'] %}result-{{ result.template|replace('.html', '') }}{% else %}result-default{% endif %} {% if result['category'] %}category-{{ result['category'] }}{% endif %}" data-domain="{{ clean_host|e }}">
+  {%- if thumbnail %}{{ result_thumbnail(result, image_proxify) }}{% endif -%}
+  <div class="result_inner">
+    <div class="tailor-title-row">
+      <h3>{{ result_link(result.url, result.title|safe) }}</h3>
+      {%- if clean_host and (tailor_has_domains | default(true)) -%}
+      <button type="button" class="tailor-domain-btn" data-domain="{{ clean_host|e }}" title="Rank or block {{ clean_host|e }}" aria-label="Domain options for {{ clean_host|e }}">
+        <svg class="tailor-icon-sliders" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <line x1="3" y1="5.5" x2="17" y2="5.5"/><circle cx="7.5" cy="5.5" r="1.8" fill="var(--tailor-bg, #19191b)"/>
+          <line x1="3" y1="10" x2="17" y2="10"/><circle cx="13" cy="10" r="1.8" fill="var(--tailor-bg, #19191b)"/>
+          <line x1="3" y1="14.5" x2="17" y2="14.5"/><circle cx="8.5" cy="14.5" r="1.8" fill="var(--tailor-bg, #19191b)"/>
+        </svg>
+        <svg class="tailor-icon-boosted" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12.5 3.5l4 4-4.5 4.5-1 3.5-3.5-3.5-4 4m6-9.5L12.5 3.5z"/>
+        </svg>
+      </button>
+      {%- endif -%}
+    </div>
+    {{- result_open_link(result.url, "url_header") -}}
+    {%- if favicon_resolver != "" and result.parsed_url.netloc %}
+    <div class="favicon"><img loading="lazy" width="15" height="15" src="{{ favicon_url(result.parsed_url.netloc) }}" alt=""></div>
+    {%- endif -%}
+    <div class="url_wrapper">
+      <span class="tailor-host">{{ clean_host }}</span>
+      {%- if raw_path -%}
+      <span class="tailor-crumbs">{% for seg in raw_path.split('/') if seg %} <span class="tailor-crumb-sep">›</span> {{ seg | replace("%28", "(") | replace("%29", ")") | replace("%27", "'") | replace("%20", " ") | replace("_", " ") }}{% endfor %}</span>
+      {%- endif -%}
+    </div>
+    {{- result_close_link() -}}
+{%- endmacro -%}
+
+{%- macro result_sub_header(result) -%}
+  {%- if result.publishedDate %}<time class="published_date" datetime="{{ result.pubdate }}">{{ result.publishedDate }}</time>{% endif -%}
+  {%- if result.length and not result.thumbnail %}<div class="result_length">{{ _('Length') }}: {{ result.length }}</div>{% endif -%}
+  {%- if result.views %}<div class="result_views">{{ _('Views') }}: {{ result.views }}</div>{% endif -%}
+  {%- if result.author %}<div class="result_author">{{ _('Author') }}: {{ result.author }}</div>{% endif -%}
+  {%- if result.metadata %}<div class="highlight">{{ result.metadata }}</div>{% endif -%}
+{%- endmacro -%}
+
+{%- macro result_sub_footer(result) -%}
+  </div>
+  <div class="engines">
+    {% for engine in result.engines %}<span>{{ engine }}</span>{% endfor %}
+    {{ icon_small('ellipsis-vertical') + result_link(cache_url + result.url, _('cached'), "cache_link") }}
+  </div>{{- '' -}}
+  <div class="break"></div>{{- '' -}}
+{%- endmacro -%}
+
+{%- macro result_footer(result) -%}
+</article>
+{%- endmacro -%}
+
+{%- macro checkbox_onoff(name, checked) -%}
+  <input type="checkbox" name="{{ name }}" id="{{ name }}" aria-labelledby="pref_{{ name }}" class="checkbox-onoff"{% if checked %} checked{% endif %}/>
+{%- endmacro -%}
+
+{%- macro iframe(iframe_src) -%}
+  <iframe data-src="{{iframe_src}}" frameborder="0" allowfullscreen
+    {% if result.parsed_url.hostname in ("www.youtube.com", ) -%}
+    allow="picture-in-picture" referrerpolicy="origin"
+    {%- endif -%}
+  ></iframe>
+{%- endmacro -%}

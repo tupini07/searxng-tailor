@@ -1,0 +1,80 @@
+/* Tailor Catppuccin palette — Mocha (dark) & Latte (light) */
+
+:root,
+html.theme-dark,
+html.theme-auto,
+html.theme-black {
+  --tailor-bg: #1e1e2e;
+  --tailor-bg-elev: #28283d;
+  --tailor-input-bg: #2a2b3f;
+  --tailor-input-border: #45475a;
+  --tailor-input-focus: #cba6f7;
+  --tailor-rule: #b4befe;
+  --tailor-subtle-border: #313244;
+  --tailor-fg: #cdd6f4;
+  --tailor-title: #dce2fc;
+  --tailor-title-ul: #6c7086;
+  --tailor-title-visited: #cba6f7;
+  --tailor-host: #bac2de;
+  --tailor-crumb: #9399b2;
+  --tailor-snippet: #a6adc8;
+  --tailor-highlight: #f5e0dc;
+  --tailor-date-bg: #313244;
+  --tailor-date-fg: #bac2de;
+  --tailor-tab: #9399b2;
+  --tailor-tab-active: #cdd6f4;
+  --tailor-accent: #cba6f7;
+  --tailor-danger: #f38ba8;
+  --tailor-spine: 136px;
+}
+
+html.theme-light {
+  --tailor-bg: #eff1f5;
+  --tailor-bg-elev: #ffffff;
+  --tailor-input-bg: #ffffff;
+  --tailor-input-border: #bcc0cc;
+  --tailor-input-focus: #8839ef;
+  --tailor-rule: #7287fd;
+  --tailor-subtle-border: #dce0e8;
+  --tailor-fg: #4c4f69;
+  --tailor-title: #1e66f5;
+  --tailor-title-ul: #9ca0b0;
+  --tailor-title-visited: #8839ef;
+  --tailor-host: #4c4f69;
+  --tailor-crumb: #6c6f85;
+  --tailor-snippet: #5c5f77;
+  --tailor-highlight: #4c4f69;
+  --tailor-date-bg: #dce0e8;
+  --tailor-date-fg: #5c5f77;
+  --tailor-tab: #6c6f85;
+  --tailor-tab-active: #4c4f69;
+  --tailor-accent: #8839ef;
+  --tailor-danger: #d20f39;
+  --tailor-spine: 136px;
+}
+
+@media (prefers-color-scheme: light) {
+  html.theme-auto {
+    --tailor-bg: #eff1f5;
+    --tailor-bg-elev: #ffffff;
+    --tailor-input-bg: #ffffff;
+    --tailor-input-border: #bcc0cc;
+    --tailor-input-focus: #8839ef;
+    --tailor-rule: #7287fd;
+    --tailor-subtle-border: #dce0e8;
+    --tailor-fg: #4c4f69;
+    --tailor-title: #1e66f5;
+    --tailor-title-ul: #9ca0b0;
+    --tailor-title-visited: #8839ef;
+    --tailor-host: #4c4f69;
+    --tailor-crumb: #6c6f85;
+    --tailor-snippet: #5c5f77;
+    --tailor-highlight: #4c4f69;
+    --tailor-date-bg: #dce0e8;
+    --tailor-date-fg: #5c5f77;
+    --tailor-tab: #6c6f85;
+    --tailor-tab-active: #4c4f69;
+    --tailor-accent: #8839ef;
+    --tailor-danger: #d20f39;
+  }
+}

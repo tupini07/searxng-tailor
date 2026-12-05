@@ -1,0 +1,16 @@
+<div class="tailor-pref-footer">
+  <p class="tailor-pref-note">
+    {% if tailor_account %}
+      ✓ Signed in as <strong>{{ tailor_account.username }}</strong> — settings sync automatically across your devices.
+    {% elif tailor_has_accounts | default(true) %}
+      {{- _('These settings are stored in your cookies. Sign in at the top right to sync across devices.') -}}
+    {% else %}
+      {{- _('These settings are stored in your cookies, this allows for us not to store this data about you.') -}}
+    {% endif %}
+  </p>
+  <div class="tailor-pref-actions">
+    <a class="tailor-btn-secondary" href="{{ url_for('index') }}">← {{ _('Back to search') }}</a>
+    <a class="tailor-btn-danger" href="{{ url_for('clear_cookies') }}">{{ _('Reset defaults') }}</a>
+    <button type="submit" class="tailor-btn-primary">{{ _('Save changes') }}</button>
+  </div>
+</div>

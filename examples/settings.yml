@@ -1,0 +1,62 @@
+use_default_settings: true
+
+general:
+  instance_name: "SearXNG"
+  enable_metrics: false
+
+search:
+  safe_search: 0
+  autocomplete: "duckduckgo"
+  favicon_resolver: "duckduckgo"
+
+server:
+  # Generate your own secret with: openssl rand -hex 32
+  secret_key: "CHANGE_ME_GENERATE_WITH_OPENSSL_RAND_HEX_32"
+  limiter: false
+  image_proxy: true
+  method: "GET"
+
+ui:
+  default_theme: tailor
+  center_alignment: false
+  results_on_new_tab: false
+  theme_args:
+    simple_style: dark
+
+categories_as_tabs:
+  general:
+  images:
+  videos:
+  news:
+  map:
+
+preferences:
+  lock:
+    - favicon_resolver
+
+plugins:
+  searx.plugins.calculator.SXNGPlugin:
+    active: true
+  searx.plugins.unit_converter.SXNGPlugin:
+    active: true
+  searx.plugins.time_zone.SXNGPlugin:
+    active: true
+  searx.plugins.tailor.theme.SXNGPlugin:
+    active: true
+  searx.plugins.tailor.domains.SXNGPlugin:
+    active: true
+  searx.plugins.tailor.accounts.SXNGPlugin:
+    active: true
+
+# Optional example custom engine (!osrs -> Old School RuneScape Wiki)
+engines:
+  - name: osrs wiki
+    engine: mediawiki
+    shortcut: osrs
+    base_url: https://oldschool.runescape.wiki/
+    api_path: api.php
+    page_size: 10
+    search_type: text
+    categories: [general]
+    timeout: 5.0
+    disabled: false

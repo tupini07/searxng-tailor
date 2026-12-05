@@ -1,0 +1,34 @@
+{%- set tailor_labels = {
+  "general": "All",
+  "images": "Images",
+  "videos": "Videos",
+  "news": "News",
+  "map": "Maps",
+  "it": "IT",
+  "science": "Science",
+  "files": "Files",
+  "music": "Music",
+  "social media": "Social"
+} -%}
+<div id="categories" class="search_categories">{{- '' -}}
+  <div id="categories_container">
+    {%- if not search_on_category_select or not display_tooltip -%}
+      {%- for category in categories -%}
+        <div class="category category_checkbox">{{- '' -}}
+          <input type="checkbox" id="checkbox_{{ category|replace(' ', '_') }}" name="category_{{ category }}"{% if category in selected_categories %} checked="checked"{% endif %}>
+          <label for="checkbox_{{ category|replace(' ', '_') }}" class="tooltips">
+            <div class="category_name">{{- tailor_labels.get(category, _(category)|capitalize) -}}</div>
+          </label>
+        </div>
+      {%- endfor -%}
+    {%- else -%}
+      {%- for category in categories -%}{{- '\n' -}}
+        <button type="submit" name="category_{{ category }}" class="category category_button {% if category in selected_categories %}selected{% endif %}">
+          <div class="category_name">{{- tailor_labels.get(category, _(category)|capitalize) -}}</div>{{- '' -}}
+        </button>{{- '' -}}
+      {%- endfor -%}
+      <input name="categories" id="selected-categories" type="hidden" />
+      {{- '\n' -}}
+    {%- endif -%}
+  </div>{{- '' -}}
+</div>

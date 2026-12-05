@@ -1,0 +1,10 @@
+{% extends "__TAILOR_THEME__/base.html" %}
+{% from '__TAILOR_THEME__/icons.html' import icon_big %}
+{% block content %}
+<div class="index tailor-index">
+  <div class="tailor-brand">
+    <span class="tailor-wordmark">searx<span class="tailor-dot">.</span></span>
+  </div>
+  {% include '__TAILOR_THEME__/simple_search.html' %}
+</div>
+{% endblock %}

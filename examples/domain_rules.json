@@ -1,0 +1,11 @@
+{
+  "blocked": [
+    "facebook.com",
+    "instagram.com",
+    "tiktok.com"
+  ],
+  "boosted": [
+    "wikipedia.org"
+  ],
+  "lowered": []
+}

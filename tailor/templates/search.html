@@ -1,0 +1,51 @@
+<form id="search" method="{{ method }}" action="{{ url_for('search') }}" role="search">
+  <div id="search_header">
+    <div class="tailor-header-top">
+      <a id="search_logo" href="{{ url_for('index') }}" tabindex="0" title="{{ _('Display the front page') }}">
+        <span class="tailor-wordmark-sm">searx<span class="tailor-dot">.</span></span>
+      </a>
+      <div id="search_view">
+        <div class="search_box">
+          <input id="q" name="q" type="text" placeholder="{{ _('Search for...') }}" tabindex="1" autocomplete="off" autocapitalize="none" spellcheck="false" autocorrect="off" dir="auto" value="{{ q or '' }}">
+          <button id="clear_search" type="reset" aria-label="{{ _('clear') }}" class="hide_if_nojs"><span>{{ icon_big('close') }}</span></button>
+          <span class="tailor-search-sep hide_if_nojs" aria-hidden="true"></span>
+          <button id="send_search" type="submit" {%- if search_on_category_select -%}name="category_{{ selected_categories[0]|replace(' ', '_') }}"{%- endif -%} aria-label="{{ _('search') }}"><span class="hide_if_nojs">{{ icon_big('search') }}</span><span class="show_if_nojs">{{ _('search') }}</span></button>
+          <div class="autocomplete hide_if_nojs"><ul></ul></div>
+        </div>
+      </div>
+      <div class="tailor-header-actions">
+        {% if tailor_has_accounts | default(true) %}
+        <button type="button" class="tailor-account-trigger is-header{% if tailor_account %} is-logged-in{% endif %}" data-open-account="1" title="{% if tailor_account %}Signed in as {{ tailor_account.username }}{% else %}Sign in to sync across devices{% endif %}" aria-label="Account">
+          {% if tailor_account %}
+            <span class="tailor-avatar-badge">{{ tailor_account.initial }}</span>
+            <span class="tailor-account-label">{{ tailor_account.username }}</span>
+          {% else %}
+            <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10" cy="6.8" r="3.2"/><path d="M4 17c0-3.1 2.7-5.2 6-5.2s6 2.1 6 5.2"/></svg>
+            <span class="tailor-account-label">Sign in</span>
+          {% endif %}
+        </button>
+        {% endif %}
+        <a href="{{ url_for('preferences') }}" class="tailor-icon-btn" title="{{ _('Preferences') }}" aria-label="{{ _('Preferences') }}">
+          {{ icon_big('settings') }}
+        </a>
+      </div>
+    </div>
+    <div class="tailor-tabs-band">
+      {% set display_tooltip = true %}
+      {% include '__TAILOR_THEME__/categories.html' %}
+    </div>
+  </div>
+  <div class="search_filters">
+    {% include '__TAILOR_THEME__/filters/languages.html' %}
+    {% include '__TAILOR_THEME__/filters/time_range.html' %}
+    {% include '__TAILOR_THEME__/filters/safesearch.html' %}
+    {% if tailor_has_domains | default(true) %}
+    <button type="button" class="tailor-filter-pill" data-open-domains="1" title="Manage blocked &amp; boosted domains">
+      <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><line x1="3" y1="5" x2="17" y2="5"/><circle cx="7" cy="5" r="1.8" fill="currentColor"/><line x1="3" y1="10" x2="17" y2="10"/><circle cx="13" cy="10" r="1.8" fill="currentColor"/><line x1="3" y1="15" x2="17" y2="15"/><circle cx="9" cy="15" r="1.8" fill="currentColor"/></svg>
+      <span>Domains</span>
+    </button>
+    {% endif %}
+  </div>
+  {% if request.args.get('theme') %}<input type="hidden" name="theme" value="{{ request.args.get('theme')|e }}" >{% endif %}
+  {% if timeout_limit %}<input type="hidden" name="timeout_limit" value="{{ timeout_limit|e }}" >{% endif %}
+</form>

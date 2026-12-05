@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html class="no-js theme-{{ preferences.get_value('simple_style') or 'dark' }} center-alignment-{{ preferences.get_value('center_alignment') and 'yes' or 'no' }}" lang="{{ locale_rfc5646 }}" {% if rtl %} dir="rtl"{% endif %}>
+<head>
+  <meta charset="UTF-8">
+  <meta name="endpoint" content="{{ endpoint }}">
+  <meta name="description" content="SearXNG — private search">
+  <meta name="generator" content="searxng/{{ searxng_version }}">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noarchive">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %}{{ instance_name }}</title>
+  <script type="module" src="{{ url_for('static', filename='sxng-core.min.js') }}" client_settings="{{ client_settings }}"></script>
+  {% block meta %}{% endblock %}
+  {% if rtl %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='sxng-rtl.min.css') }}" type="text/css" media="screen">
+  {% else %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='sxng-ltr.min.css') }}" type="text/css" media="screen">
+  {% endif %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='tailor.css') }}" type="text/css" media="screen">
+  <noscript>
+    <link rel="stylesheet" href="{{ url_for('static', filename='sxng-noscript.min.css') }}" type="text/css">
+  </noscript>
+  {% if get_setting('server.limiter') or get_setting('server.public_instance') %}
+  <link rel="stylesheet" href="{{ url_for('client_token', token=link_token) }}" type="text/css">
+  {% endif %}
+  {% block head %}
+  <link title="{{ instance_name }}" type="application/opensearchdescription+xml" rel="search" href="{{ opensearch_url }}">
+  {% endblock %}
+  <link rel="icon" href="{{ url_for('static', filename='img/favicon.png') }}" sizes="any">
+  <link rel="icon" href="{{ url_for('static', filename='img/favicon.svg') }}" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='img/favicon.png') }}">
+  <link rel="manifest" href="{{ url_for('manifest') }}" />
+</head>
+<body class="{{ endpoint }}_endpoint tailor-body">
+  <main id="main_{{ self._TemplateReference__context.name|replace('__TAILOR_THEME__/', '')|replace('.html', '') }}" class="{{ body_class }}">
+    {% if errors %}
+      <div class="dialog-error" role="alert">
+        <a href="#" class="close" aria-label="close" title="close">×</a>
+        <ul>
+        {% for message in errors %}
+          <li>{{ message }}</li>
+        {% endfor %}
+        </ul>
+      </div>
+    {% endif %}
+
+    {% if endpoint not in ('search', 'results') %}
+    <nav id="links_on_top" class="tailor-top-links">
+      {%- from '__TAILOR_THEME__/icons.html' import icon_big -%}
+      {% if tailor_has_accounts | default(true) %}
+      <button type="button" class="tailor-account-trigger{% if tailor_account %} is-logged-in{% endif %}" data-open-account="1" title="{% if tailor_account %}Signed in as {{ tailor_account.username }}{% else %}Sign in to sync across devices{% endif %}">
+        {% if tailor_account %}
+          <span class="tailor-avatar-badge">{{ tailor_account.initial }}</span>
+          <span class="tailor-account-label">{{ tailor_account.username }}</span>
+        {% else %}
+          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10" cy="6.8" r="3.2"/><path d="M4 17c0-3.1 2.7-5.2 6-5.2s6 2.1 6 5.2"/></svg>
+          <span class="tailor-account-label">Sign in</span>
+        {% endif %}
+      </button>
+      {% endif %}
+      {% if tailor_has_domains | default(true) %}
+      <button type="button" class="tailor-top-domains-trigger" data-open-domains="1">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="5" x2="17" y2="5"/><circle cx="7" cy="5" r="2" fill="currentColor"/><line x1="3" y1="10" x2="17" y2="10"/><circle cx="13" cy="10" r="2" fill="currentColor"/><line x1="3" y1="15" x2="17" y2="15"/><circle cx="9" cy="15" r="2" fill="currentColor"/></svg>
+        <span>Domains</span>
+      </button>
+      {% endif %}
+      {% if endpoint == 'preferences' %}
+        <a href="{{ url_for('index') }}" class="tailor-back-top-link" title="{{ _('Back to search') }}">
+          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 4.5L7 10l5.5 5.5"/></svg>
+          <span>Search</span>
+        </a>
+      {% endif %}
+      {%- block linkto_preferences -%}
+        {%- if request.args.get('preferences') -%}
+          <a href="{{ url_for('preferences') }}?preferences={{ request.args.get('preferences') }}&preferences_preview_only=true" class="link_on_top_preferences">{{ icon_big('settings') }}<span>{{ _('Preferences') }}</span></a>
+        {%- else -%}
+          <a href="{{ url_for('preferences') }}" class="link_on_top_preferences">{{ icon_big('settings') }}<span>{{ _('Preferences') }}</span></a>
+        {%- endif -%}
+      {%- endblock -%}
+    </nav>
+    {% endif %}
+
+    {% block header %}{% endblock %}
+    {% block content %}{% endblock %}
+  </main>
+
+  {% if tailor_has_domains | default(true) %}
+  <div id="tailor-domain-popover" class="tailor-popover" hidden></div>
+  <div id="tailor-domains-modal" class="tailor-modal-backdrop" hidden>
+    <div class="tailor-modal" role="dialog" aria-modal="true" aria-labelledby="tailor-modal-title">
+      <div class="tailor-modal-header">
+        <h2 id="tailor-modal-title">Domain Ranking &amp; Blocking</h2>
+        <button type="button" class="tailor-modal-close" data-close-domains="1" aria-label="Close">×</button>
+      </div>
+      <p id="tailor-domains-sub" class="tailor-modal-sub">Matches domains and all subdomains across your synced devices.</p>
+      <form id="tailor-add-domain-form" class="tailor-add-domain">
+        <input type="text" id="tailor-domain-input" placeholder="example.com" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+        <select id="tailor-domain-action">
+          <option value="boost">▲ Raise (Boost)</option>
+          <option value="lower">▼ Lower</option>
+          <option value="block">⊘ Block</option>
+        </select>
+        <button type="submit">Save</button>
+      </form>
+      <div id="tailor-domains-lists" class="tailor-domains-lists"></div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if tailor_has_accounts | default(true) %}
+  <div id="tailor-account-modal" class="tailor-modal-backdrop" hidden>
+    <div class="tailor-modal tailor-account-modal-box" role="dialog" aria-modal="true" aria-labelledby="tailor-acct-title">
+      <div class="tailor-modal-header">
+        <h2 id="tailor-acct-title">Account &amp; Sync</h2>
+        <button type="button" class="tailor-modal-close" data-close-account="1" aria-label="Close">×</button>
+      </div>
+
+      <div id="tailor-acct-guest" {% if tailor_account %}hidden{% endif %}>
+        <p class="tailor-modal-sub">Sync your theme, preferences, domain rankings/blocks, and custom <code>!bangs</code> across phone &amp; PC.</p>
+        <div class="tailor-auth-tabs" role="tablist">
+          <button type="button" class="tailor-auth-tab is-active" data-auth-mode="login">Sign In</button>
+          <button type="button" class="tailor-auth-tab" data-auth-mode="register">Create Account</button>
+        </div>
+        <div id="tailor-acct-error" class="tailor-acct-error" hidden></div>
+        <form id="tailor-auth-form" class="tailor-auth-form">
+          <input type="text" id="tailor-auth-user" placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+          <input type="password" id="tailor-auth-pass" placeholder="Password or PIN (4+ chars)" autocomplete="current-password" required>
+          <label id="tailor-import-row" class="tailor-import-check" hidden>
+            <input type="checkbox" id="tailor-auth-import" checked>
+            <span>Import this browser's current preferences</span>
+          </label>
+          <button type="submit" id="tailor-auth-submit" class="tailor-primary-btn">Sign In</button>
+        </form>
+      </div>
+
+      <div id="tailor-acct-authed" {% if not tailor_account %}hidden{% endif %}>
+        <div class="tailor-profile-bar">
+          <div class="tailor-profile-who">
+            <span id="tailor-profile-avatar" class="tailor-avatar-badge is-lg">{{ tailor_account.initial if tailor_account else '' }}</span>
+            <div>
+              <div id="tailor-profile-name" class="tailor-profile-name">{{ tailor_account.username if tailor_account else '' }}</div>
+              <div class="tailor-profile-status">✓ Synced across devices</div>
+            </div>
+          </div>
+          <button type="button" id="tailor-logout-btn" class="tailor-ghost-btn">Sign out</button>
+        </div>
+
+        <div class="tailor-sync-cards">
+          <a href="{{ url_for('preferences') }}" class="tailor-sync-card">
+            <span class="tailor-sync-card-title">⚙ Preferences</span>
+            <span class="tailor-sync-card-meta">Theme, engines &amp; layout auto-save</span>
+          </a>
+          {% if tailor_has_domains | default(true) %}
+          <button type="button" class="tailor-sync-card" data-switch-to-domains="1">
+            <span class="tailor-sync-card-title">🎚️ Domain Rules</span>
+            <span id="tailor-sync-dom-meta" class="tailor-sync-card-meta">Manage boosted &amp; blocked sites</span>
+          </button>
+          {% endif %}
+        </div>
+
+        <div class="tailor-bangs-section">
+          <div class="tailor-bangs-head">
+            <h3>Custom !Bangs</h3>
+            <span class="tailor-bangs-hint">Use <code>{query}</code> for URLs or inline searches (e.g. <code>site:reddit.com {query}</code>)</span>
+          </div>
+          <div id="tailor-bang-error" class="tailor-acct-error" hidden></div>
+          <form id="tailor-add-bang-form" class="tailor-add-bang">
+            <div class="tailor-bang-trig-wrap">
+              <span>!</span>
+              <input type="text" id="tailor-bang-trigger" placeholder="yt" maxlength="24" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+            </div>
+            <input type="text" id="tailor-bang-target" placeholder="https://www.youtube.com/results?search_query={query}" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+            <button type="submit">Add</button>
+          </form>
+          <div class="tailor-bang-presets">
+            <span class="tailor-preset-lbl">Quick add:</span>
+            <button type="button" class="tailor-preset-chip" data-preset-trig="yt" data-preset-url="https://www.youtube.com/results?search_query={query}">+ !yt YouTube</button>
+            <button type="button" class="tailor-preset-chip" data-preset-trig="gh" data-preset-url="https://github.com/search?q={query}">+ !gh GitHub</button>
+            <button type="button" class="tailor-preset-chip" data-preset-trig="r" data-preset-url="site:reddit.com {query}">+ !r Reddit</button>
+            <button type="button" class="tailor-preset-chip" data-preset-trig="gmaps" data-preset-url="https://www.google.com/maps/search/{query}">+ !gmaps Maps</button>
+          </div>
+          <div id="tailor-bangs-list" class="tailor-bangs-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  <script defer src="{{ url_for('static', filename='tailor.js') }}"></script>
+</body>
+</html>

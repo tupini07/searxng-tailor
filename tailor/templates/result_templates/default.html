@@ -1,0 +1,24 @@
+{% from '__TAILOR_THEME__/macros.html' import iframe, result_header, result_sub_footer, result_footer with context %}
+
+{{ result_header(result, favicons, image_proxify, thumbnail=False) -}}
+{% if result.iframe_src -%}
+<p class="altlink"><a class="btn-collapse collapsed media-loader disabled_if_nojs" data-target="#result-media-{{ index }}" data-btn-text-collapsed="{{ _('show media') }}" data-btn-text-not-collapsed="{{ _('hide media') }}">{{ icon_small('play') }} {{ _('show media') }}</a></p>
+{%- endif %}
+{%- if result.content or result.publishedDate %}
+  <p class="content">
+    {%- if result.publishedDate -%}{%- set pdate = (result.publishedDate|string).split(" ")[0] if "-" in (result.publishedDate|string) and ":" in (result.publishedDate|string) else result.publishedDate -%}<time class="published_date" datetime="{{ result.pubdate }}">{{ pdate }}</time> {%- endif -%}
+    {{- result.content|safe if result.content else '' -}}
+  </p>
+{% endif -%}
+{{- result_sub_footer(result) -}}
+{% if result.iframe_src -%}
+<div id="result-media-{{ index }}" class="embedded-content invisible">
+  {{ iframe(result.iframe_src) }}
+</div>
+{%- endif %}
+{% if result.audio_src -%}
+<div id="result-media-{{ index }}" class="audio-control">
+  <audio controls><source src="{{result.audio_src}}"></audio>
+</div>
+{%- endif %}
+{{- result_footer(result) }}

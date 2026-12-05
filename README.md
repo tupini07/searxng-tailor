@@ -1,0 +1,96 @@
+# SearXNG Tailor
+
+A drop-in UI theme and personalization plugin suite for self-hosted [SearXNG](https://github.com/searxng/searxng) instances.
+
+**SearXNG Tailor** installs via a **single read-only volume mount** on top of the stock `searxng/searxng` Docker image—no custom image builds, no forks, and no vendored upstream JS/CSS bundles to go stale across SearXNG releases.
+
+![Desktop search results with inline domain ranking](docs/images/search-desktop.png)
+
+<p align="center">
+  <img src="docs/images/preferences-catppuccin.png" alt="Preferences in Catppuccin Mocha" width="68%" />
+  <img src="docs/images/search-mobile.png" alt="Mobile search results" width="29%" />
+</p>
+
+## Features
+
+Each plugin in `tailor` is modular—enable all three or pick only the pieces you want:
+
+- **Clean Themes & Redesigned Settings (`searx.plugins.tailor.theme.SXNGPlugin`)**
+  - Ships two multi-variant themes out of the box—**Tailor** (warm charcoal dark / warm paper light / system auto) and **Catppuccin** (Mocha dark / Latte light / system auto).
+  - Streamlined search results with inline favicons, readable breadcrumb URLs, decluttered headers, and a redesigned card-and-switch Preferences UI.
+  - Mobile-first search bar and full-screen autocomplete sheet without horizontal overflow.
+  - Synthesizes theme templates against your running SearXNG container at startup so upstream engine, locale, and preference updates keep working automatically.
+- **Domain Ranking & Blocking (`searx.plugins.tailor.domains.SXNGPlugin`)**
+  - Click the slider icon next to any search result to **Raise** (`2.5×` score), **Lower** (`0.3×` score), or **Block** a domain (automatically matching subdomains).
+  - Manage, search, and bulk-add rules from the **Domains** modal in the header.
+- **Multi-Device Sync & Custom `!bangs` (`searx.plugins.tailor.accounts.SXNGPlugin`)**
+  - Optional, self-contained SQLite account store (`scrypt` password hashes + rolling `HttpOnly` session cookies) designed for private, home-lab, or Tailscale/VPN SearXNG deployments.
+  - Syncs SearXNG preferences (respecting `preferences.lock` in `settings.yml`), domain ranking/block rules, and personal `!bang` shortcuts (`https://example.com/search?q=%s`) across desktop and mobile browsers.
+
+## Quick Start (Docker Compose)
+
+1. Clone this repository alongside your SearXNG configuration:
+
+   ```bash
+   git clone https://github.com/tupini07/searxng-tailor.git
+   ```
+
+2. Mount `./searxng-tailor/tailor` into `/usr/local/searxng/searx/plugins/tailor:ro` in your `docker-compose.yml`:
+
+   ```yaml
+   services:
+     searxng:
+       image: docker.io/searxng/searxng:latest
+       restart: unless-stopped
+       ports:
+         - "8888:8080"
+       volumes:
+         - ./config:/etc/searxng:rw
+         - ./data:/var/cache/searxng:rw
+         - ./searxng-tailor/tailor:/usr/local/searxng/searx/plugins/tailor:ro
+   ```
+
+3. Enable the theme and plugins in your `config/settings.yml`:
+
+   ```yaml
+   ui:
+     default_theme: tailor
+     theme_args:
+       simple_style: dark # dark | light | auto
+
+   plugins:
+     searx.plugins.tailor.theme.SXNGPlugin:
+       active: true
+     searx.plugins.tailor.domains.SXNGPlugin:
+       active: true
+     searx.plugins.tailor.accounts.SXNGPlugin:
+       active: true
+   ```
+
+4. *(Recommended)* Enable favicons by copying [`examples/favicons.toml`](examples/favicons.toml) to `config/favicons.toml`, then restart SearXNG:
+
+   ```bash
+   docker compose up -d
+   ```
+
+Complete reference configs are available in [`examples/`](examples/).
+
+## Environment Variables
+
+All settings have sensible defaults and can be overridden via container environment variables:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SEARXNG_TAILOR_DOMAIN_RULES` | `/etc/searxng/domain_rules.json` | JSON file storing global/anonymous domain boost, lower, and block rules. |
+| `SEARXNG_TAILOR_ACCOUNTS_DB` | `/etc/searxng/accounts.db` | SQLite database path for synced accounts, preferences, domain rules, and custom `!bangs`. |
+| `SEARXNG_TAILOR_ALLOW_REGISTRATION` | `true` | Set to `false` after creating your accounts to lock down new sign-ups. |
+| `SEARXNG_TAILOR_SESSION_DAYS` | `365` | Rolling session lifetime (in days) for signed-in devices. |
+| `SEARXNG_TAILOR_CACHE_DIR` | `/tmp/searxng-tailor-<uid>` | Directory where synthesized theme templates are cached at startup. |
+
+## Adding Custom Color Palettes
+
+Color schemes live in [`tailor/static/palettes/`](tailor/static/palettes/). Every `.css` file in that folder defines `--tailor-*` CSS custom properties for dark, `light`, and `auto` (`prefers-color-scheme: light`) modes and is **automatically registered as a selectable theme** in SearXNG's *User interface → Theme* dropdown on next startup.
+
+## License
+
+Licensed under the [GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`), matching upstream SearXNG.

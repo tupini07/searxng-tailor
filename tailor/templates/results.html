@@ -1,0 +1,90 @@
+{% extends "__TAILOR_THEME__/base.html" %}
+{% from '__TAILOR_THEME__/icons.html' import icon, icon_big, icon_small %}
+{% macro engine_data_form(engine_data) -%}
+  {% for engine_name, kv_data in engine_data.items() %}
+    {% for k, v in kv_data.items() %}
+      <input type="hidden" name="engine_data-{{ engine_name }}-{{ k|e }}" value="{{ v|e }}">
+    {% endfor %}
+  {% endfor %}
+{%- endmacro %}
+{% block title %}{% if query_in_title %}{{- q|e }} - {% endif %}{% endblock %}
+{% block meta %}<link rel="alternate" type="application/rss+xml" title="Searx search: {{ q|e }}" href="{{ url_for('search', _external=True) }}?q={{ q|urlencode }}&amp;categories={{ selected_categories|join(',') | replace(' ','+') }}&amp;pageno={{ pageno }}&amp;time_range={{ time_range }}&amp;language={{ current_language }}&amp;safesearch={{ safesearch }}&amp;format=rss">{% endblock %}
+{% block content %}
+{% include '__TAILOR_THEME__/search.html' %}
+
+{% if results and results|map(attribute='template')|unique|list|count == 1 %}
+  {% set only_template = 'only_template_' + results[0]['template']|default('default')|replace('.html', '') %}
+{% else %}
+  {% set only_template = '' %}
+{% endif %}
+{% set has_side = (infoboxes and infoboxes|count > 0) or (suggestions and suggestions|count > 0) %}
+
+<div id="results" class="{{ only_template }} {% if has_side %}tailor-has-sidebar{% else %}tailor-no-sidebar{% endif %}">
+  {%- if answers -%}
+    {%- include '__TAILOR_THEME__/elements/answers.html' -%}
+  {%- endif -%}
+
+  {%- if corrections -%}
+    {%- include '__TAILOR_THEME__/elements/corrections.html' -%}
+  {%- endif -%}
+
+  <div id="urls" role="main">
+    {% for result in results %}
+      {% if result.open_group and not only_template %}<div class="template_group_{{ result['template']|replace('.html', '') }}">{% endif %}
+      {% set index = loop.index %}
+      {% include get_result_template('__TAILOR_THEME__', result['template']) %}
+      {% if result.close_group and not only_template %}</div>{% endif %}
+    {% endfor %}
+    {% if not results and not answers %}
+      {% include '__TAILOR_THEME__/messages/no_results.html' %}
+    {% endif %}
+
+    {% if paging and results|count > 0 %}
+    <nav id="pagination" role="navigation">
+      {% if pageno > 1 %}
+        <form method="{{ method }}" action="{{ url_for('search') }}" class="previous_page">
+          <input type="hidden" name="q" value="{{ q|e }}" >
+          {% for category in selected_categories %}<input type="hidden" name="category_{{ category }}" value="1" >{% endfor %}
+          <input type="hidden" name="pageno" value="{{ pageno-1 }}" >
+          <input type="hidden" name="language" value="{{ current_language }}" >
+          <input type="hidden" name="time_range" value="{{ time_range }}" >
+          <input type="hidden" name="safesearch" value="{{ safesearch }}" >
+          <input type="hidden" name="theme" value="{{ theme }}" >
+          {% if timeout_limit %}<input type="hidden" name="timeout_limit" value="{{ timeout_limit|e }}" >{% endif %}
+          {{- engine_data_form(engine_data) -}}
+          <button role="link" type="submit">{{ icon_small('navigate-left') }} {{ _('Previous page') }}</button>
+        </form>
+      {% endif %}
+      <span class="tailor-page-indicator">Page {{ pageno }}</span>
+      <form method="{{ method }}" action="{{ url_for('search') }}" class="next_page">
+        <input type="hidden" name="q" value="{{ q|e }}" >
+        {% for category in selected_categories %}<input type="hidden" name="category_{{ category }}" value="1" >{% endfor %}
+        <input type="hidden" name="pageno" value="{{ pageno+1 }}" >
+        <input type="hidden" name="language" value="{{ current_language }}" >
+        <input type="hidden" name="time_range" value="{{ time_range }}" >
+        <input type="hidden" name="safesearch" value="{{ safesearch }}" >
+        <input type="hidden" name="theme" value="{{ theme }}" >
+        {% if timeout_limit %}<input type="hidden" name="timeout_limit" value="{{ timeout_limit|e }}" >{% endif %}
+        {{- engine_data_form(engine_data) -}}
+        <button role="link" type="submit">{{ _('Next page') }} {{ icon_small('navigate-right') }}</button>
+      </form>
+    </nav>
+    {% endif %}
+  </div>
+
+  {% if has_side %}
+  <div id="sidebar">
+    {%- if infoboxes -%}
+      <div id="infoboxes">
+        {%- for infobox in infoboxes -%}
+          {%- include '__TAILOR_THEME__/elements/infobox.html' -%}
+        {%- endfor -%}
+      </div>
+    {%- endif -%}
+    {%- if suggestions -%}
+      {%- include '__TAILOR_THEME__/elements/suggestions.html' -%}
+    {%- endif -%}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,19 @@
+[favicons]
+cfg_schema = 1
+
+[favicons.cache]
+db_url = "/var/cache/searxng/faviconcache.db"
+HOLD_TIME = 5184000
+LIMIT_TOTAL_BYTES = 52428800
+BLOB_MAX_BYTES = 40960
+MAINTENANCE_MODE = "auto"
+MAINTENANCE_PERIOD = 600
+
+[favicons.proxy]
+max_age = 604800
+
+[favicons.proxy.resolver_map]
+"duckduckgo" = " searx.favicons.resolvers.duckduckgo"
+"everything" = "searx.favicons.resolvers.everything"
+"google" = "searx.favicons.resolvers.google"
+"yandex" = "searx.favicons.resolvers.yandex"
