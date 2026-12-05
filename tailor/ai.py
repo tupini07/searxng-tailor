@@ -1020,7 +1020,9 @@ class SXNGPlugin(Plugin):
             return resp
 
         from searx.plugins.tailor.assistant import register_assistant_routes
+        from searx.plugins.tailor.proofread import register_proofread_routes
 
         register_assistant_routes(app, plugin_id=self.id)
+        register_proofread_routes(app, plugin_id=self.id)
 
         return True

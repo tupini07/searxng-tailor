@@ -1,0 +1,266 @@
+{% extends '__TAILOR_THEME__/base.html' %}
+{% block title %}Proofread - {% endblock %}
+
+{% block content %}
+<div id="tailor-proofread-app"
+     class="tailor-pr-shell"
+     data-ai-ready="{{ '1' if (tailor_ai_ready | default(false)) else '0' }}">
+
+  <header class="tailor-pr-topbar">
+    <div class="tailor-pr-topbar-left">
+      <a href="{{ url_for('index') }}" class="tailor-asst-brand" title="Back to search">
+        searx<span class="tailor-dot">.</span>
+      </a>
+
+      <nav class="tailor-pr-mode-nav" aria-label="AI tools">
+        <a href="{{ url_for('index') }}" class="tailor-pr-nav-pill">
+          <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.8" cy="8.8" r="5.5"/><path d="M13 13l3.8 3.8"/></svg>
+          <span>Search</span>
+        </a>
+        {% if tailor_has_assistant | default(true) %}
+        <a href="{{ url_for('tailor_assistant_page') }}" class="tailor-pr-nav-pill">
+          <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 4.2h11.6a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H7.4l-3.6 2.6v-2.6H3.2a1.4 1.4 0 0 1-1.4-1.4V5.6a1.4 1.4 0 0 1 1.4-1.4z"/><path d="M6.3 8.7h5.4"/></svg>
+          <span>Assistant</span>
+        </a>
+        {% endif %}
+        <span class="tailor-pr-nav-pill is-active" aria-current="page">
+          <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12.2 2.4a1.7 1.7 0 0 1 2.4 2.4L6.2 13.2 2.8 14l.8-3.4 8.6-8.2z"/><path d="M10.6 4l2.4 2.4"/></svg>
+          <span>Proofread</span>
+        </span>
+      </nav>
+    </div>
+
+    <div class="tailor-pr-topbar-right">
+      <div class="tailor-pr-model-picker">
+        <button type="button" id="tailor-pr-model-btn" class="tailor-asst-pill" aria-haspopup="true" aria-expanded="false" title="Select Proofread model">
+          <span class="tailor-asst-model-dot"></span>
+          <span id="tailor-pr-model-label">Model</span>
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 6.2L8 10l3.8-3.8"/></svg>
+        </button>
+
+        <div id="tailor-pr-model-menu" class="tailor-asst-popover is-downward" hidden>
+          <div class="tailor-asst-popover-head">
+            <input type="text" id="tailor-pr-model-filter" placeholder="Filter or enter model ID…" autocomplete="off" autocapitalize="none" spellcheck="false">
+            <button type="button" id="tailor-pr-model-refresh" class="tailor-asst-mini-btn" title="Refresh /models from endpoint">↻</button>
+          </div>
+          <div id="tailor-pr-model-list" class="tailor-asst-model-list"></div>
+        </div>
+      </div>
+
+      <button type="button" class="tailor-asst-icon-btn" data-open-ai-settings="1" title="AI Settings" aria-label="AI Settings">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="2.6"/><path d="M16.2 12.2a1.3 1.3 0 0 0 .26 1.43l.05.05a1.55 1.55 0 1 1-2.2 2.2l-.05-.05a1.3 1.3 0 0 0-1.43-.26 1.3 1.3 0 0 0-.78 1.19v.14a1.55 1.55 0 0 1-3.1 0v-.07a1.3 1.3 0 0 0-.85-1.19 1.3 1.3 0 0 0-1.43.26l-.05.05a1.55 1.55 0 1 1-2.2-2.2l.05-.05a1.3 1.3 0 0 0 .26-1.43 1.3 1.3 0 0 0-1.19-.78h-.14a1.55 1.55 0 0 1 0-3.1h.07a1.3 1.3 0 0 0 1.19-.85 1.3 1.3 0 0 0-.26-1.43l-.05-.05a1.55 1.55 0 1 1 2.2-2.2l.05.05a1.3 1.3 0 0 0 1.43.26h.06a1.3 1.3 0 0 0 .78-1.19v-.14a1.55 1.55 0 0 1 3.1 0v.07a1.3 1.3 0 0 0 .78 1.19 1.3 1.3 0 0 0 1.43-.26l.05-.05a1.55 1.55 0 1 1 2.2 2.2l-.05.05a1.3 1.3 0 0 0-.26 1.43v.06a1.3 1.3 0 0 0 1.19.78h.14a1.55 1.55 0 0 1 0 3.1h-.07a1.3 1.3 0 0 0-1.19.78z"/></svg>
+      </button>
+
+      {% if tailor_has_accounts | default(true) %}
+      <button type="button" class="tailor-account-trigger{% if tailor_account %} is-logged-in{% endif %}" data-open-account="1" title="{% if tailor_account %}Signed in as {{ tailor_account.username }}{% else %}Sign in to sync across devices{% endif %}">
+        {% if tailor_account %}
+          <span class="tailor-acct-avatar">{{ tailor_account.username[0]|upper }}</span>
+          <span class="tailor-acct-label">{{ tailor_account.username }}</span>
+        {% else %}
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="6.5" r="3.2"/><path d="M3.8 17c.7-3 3.2-4.8 6.2-4.8s5.5 1.8 6.2 4.8"/></svg>
+          <span class="tailor-acct-label">Sign in</span>
+        {% endif %}
+      </button>
+      {% endif %}
+    </div>
+  </header>
+
+  <div id="tailor-pr-setup" class="tailor-asst-setup" hidden>
+    <div class="tailor-asst-setup-card">
+      <div class="tailor-asst-setup-icon">✎</div>
+      <h2>Connect an AI Endpoint</h2>
+      <p>Configure and verify an OpenAI-compatible API endpoint to proofread Markdown blog posts, emails, and documents with inline diff highlights and custom style presets.</p>
+      <button type="button" class="tailor-primary-btn" data-open-ai-settings="1">Configure AI Settings</button>
+    </div>
+  </div>
+
+  <div id="tailor-pr-workspace" class="tailor-pr-workspace">
+    <!-- Left Pane: Source Editor -->
+    <section class="tailor-pr-pane is-source" aria-label="Original text">
+      <div class="tailor-pr-toolbar">
+        <div class="tailor-pr-toolbar-left">
+          <div class="tailor-pr-lang-wrap">
+            <select id="tailor-pr-lang" class="tailor-pr-lang-select" aria-label="Target language">
+              <option value="auto">Detected (Auto)</option>
+              <option value="en-US">English (US)</option>
+              <option value="en-GB">English (UK)</option>
+              <option value="es">Spanish</option>
+              <option value="fr">French</option>
+              <option value="de">German</option>
+              <option value="it">Italian</option>
+              <option value="pt">Portuguese</option>
+              <option value="nl">Dutch</option>
+              <option value="pl">Polish</option>
+              <option value="ja">Japanese</option>
+              <option value="zh">Chinese</option>
+            </select>
+            <svg class="tailor-pr-lang-chev" viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 5.2L7 2.4l2.8 2.8M4.2 8.8L7 11.6l2.8-2.8"/></svg>
+          </div>
+          <span id="tailor-pr-stats" class="tailor-pr-stats"></span>
+        </div>
+
+        <div class="tailor-pr-toolbar-right">
+          <button type="button" id="tailor-pr-clear-btn" class="tailor-pr-tool-btn" title="Clear text" aria-label="Clear text" hidden>
+            <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4.5 4.5l9 9M13.5 4.5l-9 9"/></svg>
+          </button>
+
+          <button type="button" id="tailor-pr-paste-btn" class="tailor-pr-tool-btn" title="Paste from clipboard" aria-label="Paste from clipboard">
+            <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4.2" y="3.8" width="9.6" height="11.6" rx="1.6"/><path d="M6.8 2.4h4.4v2.2H6.8z"/></svg>
+          </button>
+
+          <div class="tailor-pr-options-anchor">
+            <button type="button" id="tailor-pr-options-btn" class="tailor-pr-tool-btn tailor-pr-options-btn" aria-haspopup="true" aria-expanded="false" title="Proofread style, presets &amp; context">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="5.5" y1="4" x2="5.5" y2="16"/>
+                <circle cx="5.5" cy="8" r="1.8" fill="var(--tailor-bg)"/>
+                <line x1="11" y1="4" x2="11" y2="11"/>
+                <circle cx="11" cy="6.5" r="1.8" fill="var(--tailor-bg)"/>
+                <path d="M14.2 11.4l.75 1.75 1.85.65-1.5 1.2.35 1.9-1.45-1-1.45 1 .35-1.9-1.5-1.2 1.85-.65z"/>
+              </svg>
+              <span id="tailor-pr-options-badge" class="tailor-pr-options-badge" hidden></span>
+            </button>
+
+            <!-- Proofread Settings & Presets Popover -->
+            <div id="tailor-pr-popover" class="tailor-pr-popover" role="dialog" aria-label="Proofread settings" hidden>
+              <div class="tailor-pr-pop-section">
+                <div class="tailor-pr-pop-head">
+                  <span class="tailor-pr-pop-label">Presets</span>
+                  <div class="tailor-pr-pop-actions">
+                    <button type="button" id="tailor-pr-preset-update" class="tailor-pr-mini-action" title="Save current settings into selected preset" hidden>Save changes</button>
+                    <button type="button" id="tailor-pr-preset-delete" class="tailor-pr-icon-mini" title="Delete selected preset" aria-label="Delete selected preset" hidden>×</button>
+                    <button type="button" id="tailor-pr-reset-btn" class="tailor-pr-icon-mini" title="Reset options to defaults" aria-label="Reset options to defaults">↺</button>
+                  </div>
+                </div>
+
+                <div class="tailor-pr-preset-bar">
+                  <select id="tailor-pr-preset-select" class="tailor-pr-select" aria-label="Saved presets">
+                    <option value="">Custom (unsaved)</option>
+                  </select>
+                  <button type="button" id="tailor-pr-preset-new-toggle" class="tailor-pr-icon-square" title="Save current settings as a new preset" aria-label="New preset">+</button>
+                </div>
+
+                <div id="tailor-pr-preset-create" class="tailor-pr-preset-create" hidden>
+                  <input type="text" id="tailor-pr-preset-name" placeholder="Preset name (e.g. Blog posts)…" maxlength="60" autocomplete="off">
+                  <button type="button" id="tailor-pr-preset-save-btn" class="tailor-primary-btn tailor-btn-sm">Save</button>
+                </div>
+              </div>
+
+              <div class="tailor-pr-pop-section">
+                <span class="tailor-pr-pop-label">Formality</span>
+                <div class="tailor-pr-seg-row" data-opt-group="formality">
+                  <button type="button" class="tailor-pr-seg-item is-selected" data-val="standard">Standard</button>
+                  <button type="button" class="tailor-pr-seg-item" data-val="formal">Formal</button>
+                  <button type="button" class="tailor-pr-seg-item" data-val="informal">Informal</button>
+                </div>
+              </div>
+
+              <div class="tailor-pr-pop-section">
+                <div class="tailor-pr-pop-head">
+                  <span class="tailor-pr-pop-label">Reading Level</span>
+                  <span id="tailor-pr-reading-title" class="tailor-pr-reading-title">Standard (Context-Appropriate)</span>
+                </div>
+                <input type="range" id="tailor-pr-reading-range" class="tailor-pr-range" min="0" max="6" step="1" value="0" aria-label="Reading level">
+                <div class="tailor-pr-range-ticks" aria-hidden="true">
+                  <span>Std</span><span>A1</span><span>A2</span><span>B1</span><span>B2</span><span>C1</span><span>C2</span>
+                </div>
+                <p id="tailor-pr-reading-desc" class="tailor-pr-reading-desc">Natural, context-appropriate writing with no simplification</p>
+              </div>
+
+              <div class="tailor-pr-pop-grid">
+                <div class="tailor-pr-pop-col">
+                  <span class="tailor-pr-pop-label">Writing Style</span>
+                  <div class="tailor-pr-style-list" data-opt-group="writing_style">
+                    <button type="button" class="tailor-pr-style-opt is-selected" data-val="general"><span>General</span><span class="tailor-pr-chk">✓</span></button>
+                    <button type="button" class="tailor-pr-style-opt" data-val="blog"><span>Blog</span><span class="tailor-pr-chk">✓</span></button>
+                    <button type="button" class="tailor-pr-style-opt" data-val="academic"><span>Academic</span><span class="tailor-pr-chk">✓</span></button>
+                    <button type="button" class="tailor-pr-style-opt" data-val="business"><span>Business</span><span class="tailor-pr-chk">✓</span></button>
+                    <button type="button" class="tailor-pr-style-opt" data-val="casual"><span>Casual</span><span class="tailor-pr-chk">✓</span></button>
+                    <button type="button" class="tailor-pr-style-opt" data-val="creative"><span>Creative</span><span class="tailor-pr-chk">✓</span></button>
+                    <button type="button" class="tailor-pr-style-opt" data-val="email"><span>Email</span><span class="tailor-pr-chk">✓</span></button>
+                  </div>
+                </div>
+
+                <div class="tailor-pr-pop-col">
+                  <span class="tailor-pr-pop-label">Correction Level</span>
+                  <div class="tailor-pr-level-list" data-opt-group="correction_level">
+                    <button type="button" class="tailor-pr-level-card" data-val="light">
+                      <div class="tailor-pr-level-top"><strong>Light</strong><span class="tailor-pr-chk">✓</span></div>
+                      <span>Fix only clear errors in grammar and spelling</span>
+                    </button>
+                    <button type="button" class="tailor-pr-level-card is-selected" data-val="standard">
+                      <div class="tailor-pr-level-top"><strong>Standard</strong><span class="tailor-pr-chk">✓</span></div>
+                      <span>Fix errors and improve clarity and readability</span>
+                    </button>
+                    <button type="button" class="tailor-pr-level-card" data-val="comprehensive">
+                      <div class="tailor-pr-level-top"><strong>Comprehensive</strong><span class="tailor-pr-chk">✓</span></div>
+                      <span>Thorough editing including style and tone improvements</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="tailor-pr-pop-section">
+                <div class="tailor-pr-pop-head">
+                  <label for="tailor-pr-context" class="tailor-pr-pop-label">Context</label>
+                  <span id="tailor-pr-context-count" class="tailor-pr-char-count">0/2000</span>
+                </div>
+                <textarea id="tailor-pr-context"
+                          class="tailor-pr-context-box"
+                          rows="4"
+                          maxlength="2000"
+                          placeholder="e.g. Content is a blog post written in Markdown; preserve italics, bold, and quotes, use logical punctuation, US English spelling, and fill in [blank] placeholders…"></textarea>
+              </div>
+            </div>
+          </div>
+
+          <button type="button" id="tailor-pr-run-btn" class="tailor-pr-run-btn" title="Proofread now (Ctrl+Enter)">
+            <span>Proofread</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="tailor-pr-editor-wrap">
+        <textarea id="tailor-pr-input"
+                  class="tailor-pr-textarea"
+                  placeholder="Write or paste Markdown or plain text to proofread…"
+                  spellcheck="true"></textarea>
+      </div>
+    </section>
+
+    <!-- Right Pane: Corrections & Diff -->
+    <section class="tailor-pr-pane is-output" aria-label="Proofread output">
+      <div class="tailor-pr-toolbar">
+        <div id="tailor-pr-status" class="tailor-pr-status" aria-live="polite">
+          <span class="tailor-pr-muted">Corrections appear here</span>
+        </div>
+
+        <div class="tailor-pr-toolbar-right">
+          <div class="tailor-pr-view-toggle" role="group" aria-label="Output view mode">
+            <button type="button" id="tailor-pr-view-diff" class="tailor-pr-view-btn is-active" data-view="diff">Diff</button>
+            <button type="button" id="tailor-pr-view-clean" class="tailor-pr-view-btn" data-view="clean">Clean</button>
+          </div>
+
+          <button type="button" id="tailor-pr-apply-btn" class="tailor-pr-action-pill" title="Replace editor text with accepted corrections" disabled>
+            <span>← Apply</span>
+          </button>
+
+          <button type="button" id="tailor-pr-copy-btn" class="tailor-pr-action-pill" title="Copy clean corrected text" disabled>
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.5"/><path d="M3.2 10.8H2.7a1.4 1.4 0 0 1-1.4-1.4V2.7a1.4 1.4 0 0 1 1.4-1.4h6.7a1.4 1.4 0 0 1 1.4 1.4v.5"/></svg>
+            <span id="tailor-pr-copy-label">Copy</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="tailor-pr-output-wrap" class="tailor-pr-output-wrap">
+        <div id="tailor-pr-output" class="tailor-pr-output is-empty">Start typing or paste a draft on the left—grammar, spelling, punctuation, and custom <code>[blank]</code> fill-ins will stream here with inline diff highlights.</div>
+      </div>
+    </section>
+  </div>
+
+  <div id="tailor-pr-popover-backdrop" class="tailor-pr-popover-backdrop" hidden></div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script defer src="{{ url_for('static', filename='proofread.js') }}"></script>
+{% endblock %}

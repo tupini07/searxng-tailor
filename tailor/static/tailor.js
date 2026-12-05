@@ -654,7 +654,7 @@
       } else if (aiState.configured) {
         metaEl.textContent = `${aiState.model} · test required`;
       } else {
-        metaEl.textContent = "Configure Quick Answer & Assistant models";
+        metaEl.textContent = "Configure Quick Answer, Assistant & Proofread models";
       }
     }
     syncAiButtonsVisibility();

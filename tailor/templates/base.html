@@ -60,7 +60,7 @@
       </div>
     {% endif %}
 
-    {% if endpoint not in ('search', 'results', 'tailor_assistant_page') %}
+    {% if endpoint not in ('search', 'results', 'tailor_assistant_page', 'tailor_proofread_page') %}
     <nav id="links_on_top" class="tailor-top-links">
       {%- from '__TAILOR_THEME__/icons.html' import icon_big -%}
       {% if tailor_has_accounts | default(true) %}
@@ -84,6 +84,10 @@
       <a href="{{ url_for('tailor_assistant_page') }}" class="tailor-top-assistant-link"{% if not (tailor_ai_ready | default(false)) %} hidden{% endif %} data-ai-ready-only="1" title="Open AI Assistant">
         <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 4.2h11.6a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H7.4l-3.6 2.6v-2.6H3.2a1.4 1.4 0 0 1-1.4-1.4V5.6a1.4 1.4 0 0 1 1.4-1.4z"/><path d="M6.3 8.7h5.4"/></svg>
         <span>Assistant</span>
+      </a>
+      <a href="{{ url_for('tailor_proofread_page') }}" class="tailor-top-assistant-link"{% if not (tailor_ai_ready | default(false)) %} hidden{% endif %} data-ai-ready-only="1" title="Open AI Proofread">
+        <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12.2 2.4a1.7 1.7 0 0 1 2.4 2.4L6.2 13.2 2.8 14l.8-3.4 8.6-8.2z"/><path d="M10.6 4l2.4 2.4"/></svg>
+        <span>Proofread</span>
       </a>
       <button type="button" class="tailor-top-ai-trigger"{% if not (tailor_ai_ready | default(false)) %} hidden{% endif %} data-open-ai-settings="1" title="AI settings">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 1.5L3.2 9.1h4.3l-.7 5.4 6-7.6H8.5l.7-5.4z"/></svg>
@@ -190,9 +194,13 @@
             <span class="tailor-sync-card-title">💬 Assistant</span>
             <span class="tailor-sync-card-meta">Synced AI threads with live web search</span>
           </a>
+          <a href="{{ url_for('tailor_proofread_page') }}" class="tailor-sync-card"{% if not (tailor_ai_ready | default(false)) %} hidden{% endif %} data-ai-ready-only="1">
+            <span class="tailor-sync-card-title">✎ Proofread</span>
+            <span class="tailor-sync-card-meta">Markdown-aware grammar, style &amp; context presets</span>
+          </a>
           <button type="button" class="tailor-sync-card" data-open-ai-settings="1">
             <span class="tailor-sync-card-title">⚡ AI Settings</span>
-            <span id="tailor-sync-ai-meta" class="tailor-sync-card-meta">Configure Quick Answer &amp; Assistant models</span>
+            <span id="tailor-sync-ai-meta" class="tailor-sync-card-meta">Configure Quick Answer, Assistant &amp; Proofread models</span>
           </button>
           {% endif %}
           <button type="button" class="tailor-sync-card" data-install-pwa="1" data-pwa-install-wrap>
@@ -236,7 +244,7 @@
         <h2 id="tailor-ai-title">⚡ AI Settings</h2>
         <button type="button" class="tailor-modal-close" data-close-ai="1" aria-label="Close">×</button>
       </div>
-      <p id="tailor-ai-sub" class="tailor-modal-sub">Connect any OpenAI-compatible API to power <strong>Quick Answer</strong> (<code>?</code> queries) and <strong>Assistant</strong> (chat with web search).</p>
+      <p id="tailor-ai-sub" class="tailor-modal-sub">Connect any OpenAI-compatible API to power <strong>Quick Answer</strong> (<code>?</code> queries), <strong>Assistant</strong>, and <strong>Proofread</strong>.</p>
       <div id="tailor-ai-status" class="tailor-ai-status" hidden></div>
       <form id="tailor-ai-form" class="tailor-ai-form">
         <div class="tailor-ai-field">

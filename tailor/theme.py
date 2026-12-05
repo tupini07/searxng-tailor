@@ -207,6 +207,9 @@ class SXNGPlugin(Plugin):
         asst_js_path = STATIC_DIR / "assistant.js"
         asst_js_bytes = asst_js_path.read_bytes() if asst_js_path.is_file() else b""
         asst_js_etag = hashlib.sha256(asst_js_bytes).hexdigest()[:10] if asst_js_bytes else "0"
+        pr_js_path = STATIC_DIR / "proofread.js"
+        pr_js_bytes = pr_js_path.read_bytes() if pr_js_path.is_file() else b""
+        pr_js_etag = hashlib.sha256(pr_js_bytes).hexdigest()[:10] if pr_js_bytes else "0"
         sw_template = (STATIC_DIR / "sw.js").read_text(encoding="utf-8") if (STATIC_DIR / "sw.js").is_file() else ""
 
         icon_blobs: dict[str, tuple[bytes, str, str]] = {}
@@ -237,6 +240,7 @@ class SXNGPlugin(Plugin):
         sw_hash_src = hashlib.sha256()
         sw_hash_src.update(js_bytes)
         sw_hash_src.update(asst_js_bytes)
+        sw_hash_src.update(pr_js_bytes)
         sw_hash_src.update(sw_template.encode("utf-8"))
         for k in sorted(css_etags):
             sw_hash_src.update(css_etags[k].encode("utf-8"))
@@ -276,6 +280,17 @@ class SXNGPlugin(Plugin):
                     return flask.Response(status=304)
                 resp = flask.Response(asst_js_bytes, mimetype="application/javascript")
                 resp.set_etag(asst_js_etag)
+                resp.headers["Cache-Control"] = "public, max-age=86400"
+                return resp
+
+            @app.route("/tailor/static/proofread.js", methods=["GET"], endpoint="tailor_proofread_js")
+            def tailor_proofread_js():
+                if not pr_js_bytes:
+                    flask.abort(404)
+                if flask.request.if_none_match and pr_js_etag in flask.request.if_none_match:
+                    return flask.Response(status=304)
+                resp = flask.Response(pr_js_bytes, mimetype="application/javascript")
+                resp.set_etag(pr_js_etag)
                 resp.headers["Cache-Control"] = "public, max-age=86400"
                 return resp
 
@@ -352,6 +367,12 @@ class SXNGPlugin(Plugin):
                             "icons": shortcut_icons,
                         },
                         {
+                            "name": "Proofread",
+                            "short_name": "Proofread",
+                            "url": f"{app_prefix}proofread",
+                            "icons": shortcut_icons,
+                        },
+                        {
                             "name": "Preferences",
                             "short_name": "Settings",
                             "url": flask.url_for("preferences"),
@@ -414,6 +435,8 @@ class SXNGPlugin(Plugin):
                             return f"{app_prefix}tailor/static/tailor.js?v={js_etag}"
                         if arg_filename == "assistant.js":
                             return f"{app_prefix}tailor/static/assistant.js?v={asst_js_etag}"
+                        if arg_filename == "proofread.js":
+                            return f"{app_prefix}tailor/static/proofread.js?v={pr_js_etag}"
                         if not webapp._STATIC_FILES:
                             webapp._STATIC_FILES = webutils.get_static_file_list()
                         if (
@@ -498,6 +521,7 @@ class SXNGPlugin(Plugin):
                     "tailor_has_accounts": "tailor_account_status" in app.view_functions,
                     "tailor_has_ai": ai_registered,
                     "tailor_has_assistant": "tailor_assistant_page" in app.view_functions,
+                    "tailor_has_proofread": "tailor_proofread_page" in app.view_functions,
                     "tailor_ai_enabled": ai_active,
                     "tailor_ai_ready": ai_ready,
                     "tailor_pwa_style": cur_style,

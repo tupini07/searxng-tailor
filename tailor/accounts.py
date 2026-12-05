@@ -53,6 +53,7 @@ SKIP_ENDPOINTS = frozenset(
         "tailor_theme_css",
         "tailor_theme_js",
         "tailor_assistant_js",
+        "tailor_proofread_js",
         "tailor_pwa_icon",
         "tailor_pwa_sw",
     }
@@ -529,7 +530,13 @@ class SXNGPlugin(Plugin):
                 response.delete_cookie(PREFS_REV_COOKIE)
                 return response
 
-            if hasattr(req, "preferences") and ep in ("index", "search", "preferences", "tailor_assistant_page"):
+            if hasattr(req, "preferences") and ep in (
+                "index",
+                "search",
+                "preferences",
+                "tailor_assistant_page",
+                "tailor_proofread_page",
+            ):
                 browser_rev = flask.request.cookies.get(PREFS_REV_COOKIE)
                 if browser_rev != str(user["prefs_rev"]):
                     if user["prefs_dict"] is not None:

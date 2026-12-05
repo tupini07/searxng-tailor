@@ -44,6 +44,10 @@
             <svg class="tailor-qa-bolt" viewBox="0 0 18 18" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 4.2h11.6a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H7.4l-3.6 2.6v-2.6H3.2a1.4 1.4 0 0 1-1.4-1.4V5.6a1.4 1.4 0 0 1 1.4-1.4z"/><path d="M6.3 8.7h5.4"/></svg>
             <span>Assistant</span>
           </a>
+          <a href="{{ url_for('tailor_proofread_page') }}" id="tailor-proofread-tab-btn" class="tailor-qa-btn tailor-assistant-tab-link"{% if not (tailor_ai_ready | default(false)) %} hidden{% endif %} data-ai-ready-only="1" title="Open AI Proofread">
+            <svg class="tailor-qa-bolt" viewBox="0 0 18 18" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.2 2.4a1.7 1.7 0 0 1 2.4 2.4L6.2 13.2 2.8 14l.8-3.4 8.6-8.2z"/><path d="M10.6 4l2.4 2.4"/></svg>
+            <span>Proofread</span>
+          </a>
         </div>
         {% endif %}
       </div>
