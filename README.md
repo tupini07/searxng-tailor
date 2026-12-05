@@ -21,7 +21,7 @@ Each plugin in `tailor` is modular—enable all four or pick only the pieces you
   - Mobile-first search bar and full-screen autocomplete sheet without horizontal overflow.
   - Synthesizes theme templates against your running SearXNG container at startup so upstream engine, locale, and preference updates keep working automatically.
 - **Quick Answer AI (`searx.plugins.tailor.ai.SXNGPlugin`)**
-  - Connect any OpenAI-compatible API (OpenAI, OpenRouter, Azure OpenAI, Groq, Ollama, LiteLLM) from Preferences or your Account modal.
+  - Connect and verify any OpenAI-compatible API (OpenAI, OpenRouter, Azure OpenAI, Groq, Ollama, LiteLLM) from Preferences or your Account modal—a mandatory **Test connection** check unlocks saving so the **Quick Answer** button and `?` auto-trigger only appear when your endpoint is confirmed working.
   - Streams grounded Markdown answers with clickable inline `[1]` `[2]` citations and source chips—automatically when a search query ends with `?`, or on demand via the **Quick Answer** button in the tabs bar.
 - **Domain Ranking & Blocking (`searx.plugins.tailor.domains.SXNGPlugin`)**
   - Click the slider icon next to any search result to **Raise** (`2.5×` score), **Lower** (`0.3×` score), or **Block** a domain (automatically matching subdomains).

@@ -3,6 +3,8 @@
 
 from contextlib import closing
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -45,8 +47,11 @@ ALLOW_PRIVATE_URLS = os.environ.get("SEARXNG_TAILOR_AI_ALLOW_PRIVATE_URLS", "fal
 DEFAULT_MAX_RESULTS = 8
 MAX_ALLOWED_RESULTS = 12
 REQUEST_TIMEOUT_SECONDS = 45
+TEST_TOKEN_TTL_SERVER = 900
+TEST_TOKEN_TTL_BROWSER = 86400 * 365
 
 _FILE_LOCK = threading.Lock()
+_FALLBACK_SECRET = os.urandom(32)
 _BLOCKED_METADATA_HOSTS = frozenset(
     {
         "169.254.169.254",
@@ -66,6 +71,51 @@ def _mask_key(key: str) -> str:
     return f"{k[:4]}…{k[-4:]}"
 
 
+def _cred_fingerprint(base_url: str, model: str, api_key: str) -> str:
+    b = (base_url or "").strip().rstrip("/")
+    m = (model or "").strip()
+    k = (api_key or "").strip()
+    if not b or not m:
+        return ""
+    return hashlib.sha256(f"{b}|{m}|{k}".encode("utf-8")).hexdigest()[:24]
+
+
+def _is_cfg_verified(cfg: dict[str, t.Any]) -> bool:
+    sig = _cred_fingerprint(cfg.get("base_url", ""), cfg.get("model", ""), cfg.get("api_key", ""))
+    return bool(sig and cfg.get("verified_sig") == sig)
+
+
+def _hmac_key(app: "flask.Flask") -> bytes:
+    sk = getattr(app, "secret_key", None)
+    if isinstance(sk, bytes) and sk:
+        return sk + b"|tailor-ai-test"
+    if isinstance(sk, str) and sk:
+        return (sk + "|tailor-ai-test").encode("utf-8")
+    return _FALLBACK_SECRET
+
+
+def _make_test_token(app: "flask.Flask", scope_key: str, cred_sig: str) -> str:
+    ts = str(int(time.time()))
+    msg = f"{scope_key}|{cred_sig}|{ts}".encode("utf-8")
+    mac = hmac.new(_hmac_key(app), msg, hashlib.sha256).hexdigest()[:32]
+    return f"{ts}.{mac}"
+
+
+def _verify_test_token(app: "flask.Flask", token: str, scope_key: str, cred_sig: str, *, ttl: int) -> bool:
+    if not token or "." not in token or not cred_sig:
+        return False
+    ts_str, mac = token.split(".", 1)
+    try:
+        ts = int(ts_str)
+    except ValueError:
+        return False
+    if abs(int(time.time()) - ts) > ttl:
+        return False
+    msg = f"{scope_key}|{cred_sig}|{ts_str}".encode("utf-8")
+    expected = hmac.new(_hmac_key(app), msg, hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(mac, expected)
+
+
 def _clean_cfg(raw: dict[str, t.Any] | None) -> dict[str, t.Any]:
     d = raw if isinstance(raw, dict) else {}
     try:
@@ -73,12 +123,18 @@ def _clean_cfg(raw: dict[str, t.Any] | None) -> dict[str, t.Any]:
     except (TypeError, ValueError):
         max_res = DEFAULT_MAX_RESULTS
     max_res = max(3, min(MAX_ALLOWED_RESULTS, max_res))
+    try:
+        verified_at = int(d.get("verified_at") or 0)
+    except (TypeError, ValueError):
+        verified_at = 0
     return {
         "base_url": str(d.get("base_url") or "").strip(),
         "api_key": str(d.get("api_key") or "").strip(),
         "model": str(d.get("model") or "").strip(),
         "auto_question": bool(d.get("auto_question", True)),
         "max_results": max_res,
+        "verified_sig": str(d.get("verified_sig") or "").strip()[:64],
+        "verified_at": verified_at,
     }
 
 
@@ -128,20 +184,31 @@ def _resolve_server_cfg(app: "flask.Flask") -> tuple[dict[str, t.Any], str, dict
     if user is not None:
         u_raw = user.get("ai") if isinstance(user.get("ai"), dict) else {}
         u_cfg = _clean_cfg(u_raw)
+        has_own_creds = bool(u_cfg["base_url"] or u_cfg["model"] or u_cfg["api_key"])
         merged = {
-            "base_url": u_cfg["base_url"] or inst["base_url"],
-            "api_key": u_cfg["api_key"] or inst["api_key"],
-            "model": u_cfg["model"] or inst["model"],
+            "base_url": u_cfg["base_url"] if has_own_creds else inst["base_url"],
+            "api_key": u_cfg["api_key"] if has_own_creds else inst["api_key"],
+            "model": u_cfg["model"] if has_own_creds else inst["model"],
             "auto_question": u_raw.get("auto_question", inst["auto_question"])
             if "auto_question" in u_raw
             else inst["auto_question"],
             "max_results": u_cfg["max_results"] if "max_results" in u_raw else inst["max_results"],
+            "verified_sig": u_cfg["verified_sig"] if has_own_creds else inst["verified_sig"],
+            "verified_at": u_cfg["verified_at"] if has_own_creds else inst["verified_at"],
         }
         return merged, "account", user
 
     if has_accounts:
         return inst, "browser", None
     return inst, "instance", None
+
+
+def is_ai_ready_for_request(app: "flask.Flask") -> bool:
+    """Return True if the active user/instance has a configured AND verified AI endpoint."""
+    cfg, scope, _ = _resolve_server_cfg(app)
+    if scope == "browser":
+        return False
+    return _is_cfg_verified(cfg)
 
 
 def _build_chat_completions_url(base_url: str, *, allow_private: bool) -> str:
@@ -337,7 +404,7 @@ def _iter_upstream_events(
         try:
             if resp.status_code >= 400:
                 buf = bytearray()
-                for chunk in resp.iter_content(chunk_size=4096):
+                for chunk in resp.iter_content():
                     buf.extend(chunk)
                     if len(buf) >= 16384:
                         break
@@ -346,7 +413,7 @@ def _iter_upstream_events(
             ctype = (resp.headers.get("content-type") or "").lower()
             if "text/event-stream" not in ctype:
                 buf = bytearray()
-                for chunk in resp.iter_content(chunk_size=8192):
+                for chunk in resp.iter_content():
                     buf.extend(chunk)
                     if len(buf) >= 524288:
                         break
@@ -394,11 +461,14 @@ class SXNGPlugin(Plugin):
         def tailor_ai_config():
             cfg, scope, user = _resolve_server_cfg(app)
             configured = bool(cfg["base_url"] and cfg["model"])
+            verified = _is_cfg_verified(cfg)
             resp = flask.jsonify(
                 {
                     "scope": scope,
                     "username": user["username"] if user else None,
                     "configured": configured,
+                    "verified": verified,
+                    "ready": bool(configured and verified),
                     "base_url": cfg["base_url"],
                     "model": cfg["model"],
                     "has_api_key": bool(cfg["api_key"]),
@@ -428,6 +498,7 @@ class SXNGPlugin(Plugin):
                     401,
                 )
 
+            scope_key = f"{scope}:{user['id'] if user else 'instance'}"
             if data.get("clear"):
                 updated = _clean_cfg({})
             else:
@@ -437,11 +508,29 @@ class SXNGPlugin(Plugin):
                 clear_key = bool(data.get("clear_api_key"))
                 api_key = "" if clear_key else (raw_key if raw_key else current["api_key"])
 
-                if base_url:
-                    try:
-                        _build_chat_completions_url(base_url, allow_private=True)
-                    except ValueError as exc:
-                        return flask.jsonify({"error": str(exc)}), 400
+                if not base_url or not model:
+                    return flask.jsonify({"error": "Enter both Endpoint Base URL and Model."}), 400
+
+                try:
+                    _build_chat_completions_url(base_url, allow_private=True)
+                except ValueError as exc:
+                    return flask.jsonify({"error": str(exc)}), 400
+
+                cred_sig = _cred_fingerprint(base_url, model, api_key)
+                already_verified = bool(cred_sig and current.get("verified_sig") == cred_sig)
+                test_token = str(data.get("test_token") or "").strip()
+                token_ok = _verify_test_token(app, test_token, scope_key, cred_sig, ttl=TEST_TOKEN_TTL_SERVER)
+
+                if not already_verified and not token_ok:
+                    return (
+                        flask.jsonify(
+                            {
+                                "error": "Please click 'Test connection' and make sure it succeeds before saving.",
+                                "needs_test": True,
+                            }
+                        ),
+                        400,
+                    )
 
                 updated = _clean_cfg(
                     {
@@ -450,6 +539,8 @@ class SXNGPlugin(Plugin):
                         "model": model,
                         "auto_question": data.get("auto_question", current["auto_question"]),
                         "max_results": data.get("max_results", current["max_results"]),
+                        "verified_sig": cred_sig,
+                        "verified_at": int(time.time()) if token_ok else current.get("verified_at", int(time.time())),
                     }
                 )
 
@@ -460,11 +551,15 @@ class SXNGPlugin(Plugin):
             else:
                 _save_instance_cfg(updated)
 
+            configured = bool(updated["base_url"] and updated["model"])
+            verified = _is_cfg_verified(updated)
             resp = flask.jsonify(
                 {
                     "ok": True,
                     "scope": scope,
-                    "configured": bool(updated["base_url"] and updated["model"]),
+                    "configured": configured,
+                    "verified": verified,
+                    "ready": bool(configured and verified),
                     "base_url": updated["base_url"],
                     "model": updated["model"],
                     "has_api_key": bool(updated["api_key"]),
@@ -476,14 +571,19 @@ class SXNGPlugin(Plugin):
             resp.headers["Cache-Control"] = "no-store"
             return resp
 
-        def _resolve_runtime_credentials(data: dict[str, t.Any]) -> tuple[str, str, str, int, bool]:
-            """Return (endpoint_url, api_key, model, max_results, allow_private)."""
-            server_cfg, scope, _ = _resolve_server_cfg(app)
+        def _resolve_runtime_credentials(
+            data: dict[str, t.Any], *, require_verified: bool
+        ) -> tuple[str, str, str, int, bool, str, str]:
+            """Return (endpoint_url, api_key, model, max_results, allow_private, scope_key, cred_sig)."""
+            server_cfg, scope, user = _resolve_server_cfg(app)
+            scope_key = f"{scope}:{user['id'] if user else ('anon' if scope == 'browser' else 'instance')}"
             client_cfg = data.get("client_config") if isinstance(data.get("client_config"), dict) else {}
 
             base_url = str(client_cfg.get("base_url") or "").strip() or server_cfg["base_url"]
             model = str(client_cfg.get("model") or "").strip() or server_cfg["model"]
-            api_key = str(client_cfg.get("api_key") or "").strip() or server_cfg["api_key"]
+            clear_key = bool(client_cfg.get("clear_api_key"))
+            typed_key = str(client_cfg.get("api_key") or "").strip()
+            api_key = "" if clear_key else (typed_key if typed_key else server_cfg["api_key"])
             max_results = server_cfg["max_results"]
             if "max_results" in client_cfg:
                 try:
@@ -492,11 +592,23 @@ class SXNGPlugin(Plugin):
                     pass
 
             if not base_url or not model:
-                raise ValueError("Configure your OpenAI-compatible Endpoint URL and Model first.")
+                raise ValueError("Configure and test your OpenAI-compatible Endpoint URL and Model first.")
+
+            cred_sig = _cred_fingerprint(base_url, model, api_key)
+            if require_verified:
+                if scope in ("account", "instance") and not client_cfg:
+                    if not _is_cfg_verified(server_cfg):
+                        raise ValueError("Test and save your Quick Answer endpoint before using Quick Answer.")
+                else:
+                    ttl = TEST_TOKEN_TTL_BROWSER if scope == "browser" else TEST_TOKEN_TTL_SERVER
+                    tok = str(client_cfg.get("test_token") or "").strip()
+                    server_matches = scope in ("account", "instance") and server_cfg.get("verified_sig") == cred_sig
+                    if not server_matches and not _verify_test_token(app, tok, scope_key, cred_sig, ttl=ttl):
+                        raise ValueError("Test and save your Quick Answer endpoint before using Quick Answer.")
 
             allow_private = ALLOW_PRIVATE_URLS or scope in ("account", "instance")
             endpoint_url = _build_chat_completions_url(base_url, allow_private=allow_private)
-            return endpoint_url, api_key, model, max_results, allow_private
+            return endpoint_url, api_key, model, max_results, allow_private, scope_key, cred_sig
 
         @app.route("/tailor/ai/test", methods=["POST"], endpoint="tailor_ai_test")
         def tailor_ai_test():
@@ -505,7 +617,9 @@ class SXNGPlugin(Plugin):
             data = flask.request.get_json(silent=True) or {}
             t0 = time.monotonic()
             try:
-                endpoint_url, api_key, model, _, allow_private = _resolve_runtime_credentials(data)
+                endpoint_url, api_key, model, _, allow_private, scope_key, cred_sig = _resolve_runtime_credentials(
+                    data, require_verified=False
+                )
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc)}), 400
 
@@ -524,6 +638,7 @@ class SXNGPlugin(Plugin):
                     timeout=20,
                     allow_redirects=allow_private,
                 )
+                chunk_count = 0
                 with closing(gen) as events:
                     for kind, item in events:
                         if kind == "error":
@@ -544,10 +659,13 @@ class SXNGPlugin(Plugin):
                         data_str = line[5:].strip()
                         if data_str == "[DONE]":
                             got_valid_response = True
-                            break
+                            continue
+                        chunk_count += 1
                         try:
                             chunk_obj = json.loads(data_str)
                         except Exception:
+                            if chunk_count > 250:
+                                break
                             continue
                         if isinstance(chunk_obj, dict):
                             if chunk_obj.get("error"):
@@ -558,7 +676,8 @@ class SXNGPlugin(Plugin):
                                 returned_model = str(chunk_obj["model"])
                             if "choices" in chunk_obj or _extract_delta_text(chunk_obj):
                                 got_valid_response = True
-                                break
+                        if chunk_count > 250:
+                            break
             except Exception as exc:
                 return flask.jsonify({"error": f"Connection failed: {exc}"}), 502
 
@@ -566,7 +685,15 @@ class SXNGPlugin(Plugin):
                 return flask.jsonify({"error": "Endpoint closed connection without returning a valid completion."}), 502
 
             latency_ms = int((time.monotonic() - t0) * 1000)
-            return flask.jsonify({"ok": True, "model": returned_model, "latency_ms": latency_ms})
+            test_token = _make_test_token(app, scope_key, cred_sig)
+            return flask.jsonify(
+                {
+                    "ok": True,
+                    "model": returned_model,
+                    "latency_ms": latency_ms,
+                    "test_token": test_token,
+                }
+            )
 
         @app.route("/tailor/ai/answer", methods=["POST"], endpoint="tailor_ai_answer")
         def tailor_ai_answer():
@@ -584,7 +711,9 @@ class SXNGPlugin(Plugin):
                 return flask.jsonify({"error": "Empty query"}), 400
 
             try:
-                endpoint_url, api_key, model, max_results, allow_private = _resolve_runtime_credentials(data)
+                endpoint_url, api_key, model, max_results, allow_private, _, _ = _resolve_runtime_credentials(
+                    data, require_verified=True
+                )
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc), "needs_config": True}), 400
 
@@ -631,7 +760,7 @@ class SXNGPlugin(Plugin):
                             continue
                         data_str = line[5:].strip()
                         if data_str == "[DONE]":
-                            break
+                            continue
                         try:
                             chunk_obj = json.loads(data_str)
                         except Exception:

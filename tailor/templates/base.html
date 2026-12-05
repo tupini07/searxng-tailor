@@ -64,8 +64,8 @@
         <span>Domains</span>
       </button>
       {% endif %}
-      {% if tailor_has_ai | default(false) %}
-      <button type="button" class="tailor-top-ai-trigger" data-open-ai-settings="1" title="Quick Answer AI settings">
+      {% if tailor_ai_enabled | default(false) %}
+      <button type="button" class="tailor-top-ai-trigger"{% if not (tailor_ai_ready | default(false)) %} hidden{% endif %} data-open-ai-settings="1" title="Quick Answer AI settings">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 1.5L3.2 9.1h4.3l-.7 5.4 6-7.6H8.5l.7-5.4z"/></svg>
         <span>Quick Answer</span>
       </button>
@@ -241,7 +241,7 @@
             <button type="button" id="tailor-ai-test-btn" class="tailor-ghost-btn">Test connection</button>
             <button type="button" id="tailor-ai-clear-btn" class="tailor-ghost-btn is-danger" hidden>Clear</button>
           </div>
-          <button type="submit" id="tailor-ai-save-btn" class="tailor-primary-btn">Save</button>
+          <button type="submit" id="tailor-ai-save-btn" class="tailor-primary-btn" disabled>Save</button>
         </div>
       </form>
     </div>

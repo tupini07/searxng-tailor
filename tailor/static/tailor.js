@@ -567,6 +567,8 @@
     loaded: false,
     scope: "instance",
     configured: false,
+    verified: false,
+    ready: false,
     base_url: "",
     model: "",
     has_api_key: false,
@@ -574,6 +576,7 @@
     auto_question: true,
     max_results: 8,
     browserCfg: null,
+    lastTest: { formKey: "", token: "" },
     pendingRunAfterSave: false,
     answered: false,
     streaming: false,
@@ -598,13 +601,59 @@
     } catch (_) {}
   };
 
+  const syncAiButtonsVisibility = () => {
+    const show = Boolean(aiState.ready);
+    if (qaTrigger) qaTrigger.hidden = !show;
+    document.querySelectorAll(".tailor-top-ai-trigger").forEach((btn) => {
+      btn.hidden = !show;
+    });
+    if (!show && qaCard) {
+      if (aiState.abortCtrl) aiState.abortCtrl.abort();
+      qaCard.hidden = true;
+      if (qaTrigger) qaTrigger.setAttribute("aria-expanded", "false");
+    }
+  };
+
   const updateAiMetaBadges = () => {
     const metaEl = document.getElementById("tailor-sync-ai-meta");
     if (metaEl) {
-      metaEl.textContent = aiState.configured
-        ? `${aiState.model} · ready`
-        : "Configure OpenAI endpoint & model";
+      if (aiState.ready) {
+        metaEl.textContent = `${aiState.model} · verified ✓`;
+      } else if (aiState.configured) {
+        metaEl.textContent = `${aiState.model} · test required`;
+      } else {
+        metaEl.textContent = "Configure & test OpenAI endpoint";
+      }
     }
+    syncAiButtonsVisibility();
+  };
+
+  const currentModalFormKey = () => {
+    const u = (document.getElementById("tailor-ai-url")?.value || "").trim().replace(/\/+$/, "");
+    const m = (document.getElementById("tailor-ai-model")?.value || "").trim();
+    const k = (document.getElementById("tailor-ai-key")?.value || "").trim();
+    return `${u}|${m}|${k}`;
+  };
+
+  const isModalReadyToSave = () => {
+    const u = (document.getElementById("tailor-ai-url")?.value || "").trim().replace(/\/+$/, "");
+    const m = (document.getElementById("tailor-ai-model")?.value || "").trim();
+    const k = (document.getElementById("tailor-ai-key")?.value || "").trim();
+    if (!u || !m) return false;
+    const fk = `${u}|${m}|${k}`;
+    if (aiState.lastTest.token && aiState.lastTest.formKey === fk) return true;
+    const savedU = (aiState.base_url || "").trim().replace(/\/+$/, "");
+    const savedM = (aiState.model || "").trim();
+    if (aiState.ready && k === "" && u === savedU && m === savedM) return true;
+    return false;
+  };
+
+  const syncSaveButtonState = () => {
+    const saveBtn = document.getElementById("tailor-ai-save-btn");
+    if (!saveBtn) return;
+    const canSave = isModalReadyToSave();
+    saveBtn.disabled = !canSave;
+    saveBtn.title = canSave ? "" : "Click 'Test connection' first to verify and enable Quick Answer";
   };
 
   const fetchAiConfig = async () => {
@@ -621,6 +670,8 @@
         aiState.auto_question = d.auto_question !== false;
         aiState.max_results = Number(d.max_results) || 8;
         aiState.configured = Boolean(d.configured);
+        aiState.verified = Boolean(d.verified);
+        aiState.ready = Boolean(d.ready);
 
         if (aiState.scope === "browser" && aiState.browserCfg?.base_url && aiState.browserCfg?.model) {
           aiState.base_url = aiState.browserCfg.base_url;
@@ -630,6 +681,8 @@
           aiState.auto_question = aiState.browserCfg.auto_question !== false;
           aiState.max_results = Number(aiState.browserCfg.max_results) || 8;
           aiState.configured = true;
+          aiState.verified = Boolean(aiState.browserCfg.test_token);
+          aiState.ready = Boolean(aiState.configured && aiState.verified);
         }
         aiState.loaded = true;
         updateAiMetaBadges();
@@ -692,6 +745,11 @@
     if (maxSel) maxSel.value = String([5, 8, 12].includes(aiState.max_results) ? aiState.max_results : 8);
     if (clearBtn) clearBtn.hidden = !aiState.configured;
     if (saveBtn) saveBtn.textContent = aiState.pendingRunAfterSave ? "Save & Answer" : "Save";
+    aiState.lastTest = { formKey: "", token: "" };
+    syncSaveButtonState();
+    if (aiState.configured && !aiState.ready) {
+      showAiStatus("Click 'Test connection' to verify and enable Quick Answer.");
+    }
   };
 
   const openAiModal = async (runAfterSave = false) => {
@@ -911,6 +969,7 @@
         api_key: aiState.browserCfg.api_key || "",
         model: aiState.browserCfg.model,
         max_results: aiState.browserCfg.max_results || 8,
+        test_token: aiState.browserCfg.test_token || "",
       };
     }
     return null;
@@ -940,10 +999,7 @@
   const runQuickAnswer = async () => {
     if (!qaCard || !qaBody) return;
     if (!aiState.loaded) await fetchAiConfig();
-    if (!aiState.configured) {
-      showSetupPromptInCard();
-      return;
-    }
+    if (!aiState.ready) return;
 
     const query = (qaCard.getAttribute("data-query") || document.getElementById("q")?.value || "").trim();
     if (!query) return;
@@ -1072,7 +1128,7 @@
         return;
       }
       if (!aiState.loaded) await fetchAiConfig();
-      if (!aiState.configured) {
+      if (!aiState.ready) {
         openAiModal(true);
         return;
       }
@@ -1106,24 +1162,42 @@
     }
   });
 
+  ["tailor-ai-url", "tailor-ai-model", "tailor-ai-key"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("input", () => {
+        syncSaveButtonState();
+      });
+    }
+  });
+
   const aiForm = document.getElementById("tailor-ai-form");
   if (aiForm) {
     aiForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (!isModalReadyToSave()) {
+        showAiStatus("Please click 'Test connection' and make sure it succeeds before saving.", "error");
+        syncSaveButtonState();
+        return;
+      }
       showAiStatus("");
       const base_url = (document.getElementById("tailor-ai-url").value || "").trim();
       const model = (document.getElementById("tailor-ai-model").value || "").trim();
       const api_key = (document.getElementById("tailor-ai-key").value || "").trim();
       const auto_question = Boolean(document.getElementById("tailor-ai-auto-q")?.checked);
       const max_results = Number(document.getElementById("tailor-ai-max-results")?.value) || 8;
+      const fk = currentModalFormKey();
+      const test_token = aiState.lastTest.formKey === fk ? aiState.lastTest.token : "";
 
       if (aiState.scope === "browser") {
+        const nextToken = test_token || aiState.browserCfg?.test_token || "";
         const nextBrowser = {
           base_url,
           api_key: api_key || aiState.browserCfg?.api_key || "",
           model,
           auto_question,
           max_results,
+          test_token: nextToken,
         };
         saveBrowserAiCfg(nextBrowser);
         aiState.browserCfg = nextBrowser;
@@ -1134,6 +1208,8 @@
         aiState.auto_question = auto_question;
         aiState.max_results = max_results;
         aiState.configured = Boolean(base_url && model);
+        aiState.verified = Boolean(nextToken);
+        aiState.ready = Boolean(aiState.configured && aiState.verified);
         updateAiMetaBadges();
         aiModal.hidden = true;
         if (aiState.pendingRunAfterSave && qaCard) {
@@ -1149,10 +1225,14 @@
           "Content-Type": "application/json",
           "X-Tailor-AI": "1",
         },
-        body: JSON.stringify({ base_url, model, api_key, auto_question, max_results }),
+        body: JSON.stringify({ base_url, model, api_key, auto_question, max_results, test_token }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (data.needs_test) {
+          aiState.lastTest = { formKey: "", token: "" };
+          syncSaveButtonState();
+        }
         showAiStatus(data.error || "Could not save AI settings", "error");
         return;
       }
@@ -1163,6 +1243,8 @@
       aiState.auto_question = data.auto_question !== false;
       aiState.max_results = Number(data.max_results) || 8;
       aiState.configured = Boolean(data.configured);
+      aiState.verified = Boolean(data.verified);
+      aiState.ready = Boolean(data.ready);
       updateAiMetaBadges();
       aiModal.hidden = true;
       if (aiState.pendingRunAfterSave && qaCard) {
@@ -1182,6 +1264,7 @@
         showAiStatus("Enter both Endpoint Base URL and Model first.", "error");
         return;
       }
+      const fk = currentModalFormKey();
       showAiStatus("Testing connection…");
       aiTestBtn.disabled = true;
       try {
@@ -1200,11 +1283,21 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
+          if (aiState.lastTest.formKey === fk) {
+            aiState.lastTest = { formKey: "", token: "" };
+          }
+          syncSaveButtonState();
           showAiStatus(data.error || "Connection test failed", "error");
         } else {
-          showAiStatus(`✓ Connected (${data.model} · ${data.latency_ms}ms)`, "ok");
+          aiState.lastTest = { formKey: fk, token: data.test_token || "" };
+          syncSaveButtonState();
+          showAiStatus(`✓ Connected (${data.model} · ${data.latency_ms}ms) — you can now Save`, "ok");
         }
       } catch (err) {
+        if (aiState.lastTest.formKey === fk) {
+          aiState.lastTest = { formKey: "", token: "" };
+        }
+        syncSaveButtonState();
         showAiStatus(`Connection failed: ${err?.message || err}`, "error");
       } finally {
         aiTestBtn.disabled = false;
@@ -1250,15 +1343,11 @@
     }
   }
 
-  /* Auto-trigger when query ends with ? on page 1 */
+  /* Auto-trigger when query ends with ? on page 1 (only when AI is configured & verified) */
   if (qaCard && qaCard.getAttribute("data-auto-q") === "1") {
     fetchAiConfig().then(() => {
-      if (!aiState.auto_question) return;
-      if (aiState.configured) {
-        runQuickAnswer();
-      } else {
-        showSetupPromptInCard();
-      }
+      if (!aiState.ready || !aiState.auto_question) return;
+      runQuickAnswer();
     });
   } else if (aiModal) {
     fetchAiConfig();

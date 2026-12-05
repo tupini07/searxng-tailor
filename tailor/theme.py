@@ -293,12 +293,21 @@ class SXNGPlugin(Plugin):
                 user_plugins = getattr(req, "user_plugins", None)
                 ai_registered = "tailor_ai_config" in app.view_functions
                 ai_active = ai_registered and (user_plugins is None or "tailor_ai" in user_plugins)
+                ai_ready = False
+                if ai_active:
+                    try:
+                        from searx.plugins.tailor.ai import is_ai_ready_for_request
+
+                        ai_ready = is_ai_ready_for_request(app)
+                    except Exception:
+                        ai_ready = False
                 return {
                     "tailor_themes": list(theme_names),
                     "tailor_has_domains": "tailor_domains_get" in app.view_functions,
                     "tailor_has_accounts": "tailor_account_status" in app.view_functions,
                     "tailor_has_ai": ai_registered,
                     "tailor_ai_enabled": ai_active,
+                    "tailor_ai_ready": ai_ready,
                 }
 
         return True

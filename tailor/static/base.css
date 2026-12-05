@@ -206,6 +206,9 @@ body.tailor-body #links_on_top.tailor-top-links a span {
 body.tailor-body #links_on_top.tailor-top-links .tailor-top-ai-trigger svg {
   color: var(--tailor-accent);
 }
+body.tailor-body #links_on_top.tailor-top-links .tailor-top-ai-trigger[hidden] {
+  display: none !important;
+}
 
 /* Home / Start page — optical upper-third position (kills upstream margin-top: 26vh) */
 body.tailor-body #main_index {
@@ -1703,6 +1706,14 @@ body.preferences_endpoint div.selectable_url pre {
   font-weight: 600;
   font-size: 0.87rem;
   cursor: pointer;
+  transition: background-color 0.15s, color 0.15s, opacity 0.15s;
+}
+.tailor-primary-btn:disabled {
+  background: var(--tailor-input-bg);
+  color: var(--tailor-crumb);
+  box-shadow: inset 0 0 0 1px var(--tailor-subtle-border);
+  opacity: 0.72;
+  cursor: not-allowed;
 }
 .tailor-profile-bar {
   display: flex;
@@ -2162,6 +2173,9 @@ body.results_endpoint .tailor-qa-btn {
   cursor: pointer;
   white-space: nowrap;
   transition: border-color 0.15s, background-color 0.15s, color 0.15s;
+}
+body.results_endpoint .tailor-qa-btn[hidden] {
+  display: none !important;
 }
 body.results_endpoint .tailor-qa-btn:hover {
   background: var(--tailor-bg-elev);
