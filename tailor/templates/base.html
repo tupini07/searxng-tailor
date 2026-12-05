@@ -60,7 +60,7 @@
       </div>
     {% endif %}
 
-    {% if endpoint not in ('search', 'results') %}
+    {% if endpoint not in ('search', 'results', 'tailor_assistant_page') %}
     <nav id="links_on_top" class="tailor-top-links">
       {%- from '__TAILOR_THEME__/icons.html' import icon_big -%}
       {% if tailor_has_accounts | default(true) %}
@@ -81,7 +81,11 @@
       </button>
       {% endif %}
       {% if tailor_ai_enabled | default(false) %}
-      <button type="button" class="tailor-top-ai-trigger"{% if not (tailor_ai_ready | default(false)) %} hidden{% endif %} data-open-ai-settings="1" title="Quick Answer AI settings">
+      <a href="{{ url_for('tailor_assistant_page') }}" class="tailor-top-assistant-link"{% if not (tailor_ai_ready | default(false)) %} hidden{% endif %} data-ai-ready-only="1" title="Open AI Assistant">
+        <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 4.2h11.6a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H7.4l-3.6 2.6v-2.6H3.2a1.4 1.4 0 0 1-1.4-1.4V5.6a1.4 1.4 0 0 1 1.4-1.4z"/><path d="M6.3 8.7h5.4"/></svg>
+        <span>Assistant</span>
+      </a>
+      <button type="button" class="tailor-top-ai-trigger"{% if not (tailor_ai_ready | default(false)) %} hidden{% endif %} data-open-ai-settings="1" title="AI settings">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 1.5L3.2 9.1h4.3l-.7 5.4 6-7.6H8.5l.7-5.4z"/></svg>
         <span>Quick Answer</span>
       </button>
@@ -182,9 +186,13 @@
           </button>
           {% endif %}
           {% if tailor_has_ai | default(false) %}
+          <a href="{{ url_for('tailor_assistant_page') }}" class="tailor-sync-card"{% if not (tailor_ai_ready | default(false)) %} hidden{% endif %} data-ai-ready-only="1">
+            <span class="tailor-sync-card-title">💬 Assistant</span>
+            <span class="tailor-sync-card-meta">Synced AI threads with live web search</span>
+          </a>
           <button type="button" class="tailor-sync-card" data-open-ai-settings="1">
-            <span class="tailor-sync-card-title">⚡ Quick Answer AI</span>
-            <span id="tailor-sync-ai-meta" class="tailor-sync-card-meta">Configure OpenAI endpoint &amp; model</span>
+            <span class="tailor-sync-card-title">⚡ AI Settings</span>
+            <span id="tailor-sync-ai-meta" class="tailor-sync-card-meta">Configure Quick Answer &amp; Assistant models</span>
           </button>
           {% endif %}
           <button type="button" class="tailor-sync-card" data-install-pwa="1" data-pwa-install-wrap>
@@ -225,10 +233,10 @@
   <div id="tailor-ai-modal" class="tailor-modal-backdrop" hidden>
     <div class="tailor-modal tailor-ai-modal-box" role="dialog" aria-modal="true" aria-labelledby="tailor-ai-title">
       <div class="tailor-modal-header">
-        <h2 id="tailor-ai-title">⚡ Quick Answer (AI)</h2>
+        <h2 id="tailor-ai-title">⚡ AI Settings</h2>
         <button type="button" class="tailor-modal-close" data-close-ai="1" aria-label="Close">×</button>
       </div>
-      <p id="tailor-ai-sub" class="tailor-modal-sub">Connect any OpenAI-compatible API to stream cited answers when clicking <strong>Quick Answer</strong> or ending a search with <code>?</code>.</p>
+      <p id="tailor-ai-sub" class="tailor-modal-sub">Connect any OpenAI-compatible API to power <strong>Quick Answer</strong> (<code>?</code> queries) and <strong>Assistant</strong> (chat with web search).</p>
       <div id="tailor-ai-status" class="tailor-ai-status" hidden></div>
       <form id="tailor-ai-form" class="tailor-ai-form">
         <div class="tailor-ai-field">
@@ -238,8 +246,8 @@
         </div>
         <div class="tailor-ai-row-2">
           <div class="tailor-ai-field">
-            <label for="tailor-ai-model">Model</label>
-            <input type="text" id="tailor-ai-model" placeholder="gpt-4o-mini" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+            <label for="tailor-ai-model">Quick Answer &amp; title model</label>
+            <input type="text" id="tailor-ai-model" list="tailor-ai-models-datalist" placeholder="gpt-4o-mini" autocomplete="off" autocapitalize="none" spellcheck="false" required>
           </div>
           <div class="tailor-ai-field">
             <label for="tailor-ai-max-results">Search results context</label>
@@ -250,6 +258,17 @@
             </select>
           </div>
         </div>
+        <div class="tailor-ai-row-2">
+          <div class="tailor-ai-field">
+            <label for="tailor-ai-assistant-model">Default Assistant model</label>
+            <input type="text" id="tailor-ai-assistant-model" list="tailor-ai-models-datalist" placeholder="Same as Quick Answer" autocomplete="off" autocapitalize="none" spellcheck="false">
+          </div>
+          <div class="tailor-ai-field">
+            <label for="tailor-ai-assistant-models">Assistant model list <button type="button" id="tailor-ai-fetch-models-btn" class="tailor-inline-link-btn">Fetch /models</button></label>
+            <input type="text" id="tailor-ai-assistant-models" placeholder="e.g. gpt-5.4, claude-sonnet-4.5" autocomplete="off" autocapitalize="none" spellcheck="false">
+          </div>
+        </div>
+        <datalist id="tailor-ai-models-datalist"></datalist>
         <div class="tailor-ai-field">
           <label for="tailor-ai-key">API Key <span id="tailor-ai-key-badge" class="tailor-ai-key-badge" hidden></span></label>
           <input type="password" id="tailor-ai-key" placeholder="sk-..." autocomplete="off" spellcheck="false">
@@ -283,5 +302,6 @@
   </div>
 
   <script defer src="{{ url_for('static', filename='tailor.js') }}"></script>
+  {% block extra_scripts %}{% endblock %}
 </body>
 </html>

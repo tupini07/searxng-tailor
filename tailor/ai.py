@@ -116,6 +116,25 @@ def _verify_test_token(app: "flask.Flask", token: str, scope_key: str, cred_sig:
     return hmac.compare_digest(mac, expected)
 
 
+def _clean_model_list(raw: t.Any) -> list[str]:
+    items: list[str] = []
+    if isinstance(raw, str):
+        parts = [p.strip() for p in raw.replace("\n", ",").split(",")]
+    elif isinstance(raw, list):
+        parts = [str(p or "").strip() for p in raw]
+    else:
+        parts = []
+    seen: set[str] = set()
+    for p in parts:
+        val = p[:128]
+        if val and val not in seen:
+            seen.add(val)
+            items.append(val)
+        if len(items) >= 32:
+            break
+    return items
+
+
 def _clean_cfg(raw: dict[str, t.Any] | None) -> dict[str, t.Any]:
     d = raw if isinstance(raw, dict) else {}
     try:
@@ -130,7 +149,9 @@ def _clean_cfg(raw: dict[str, t.Any] | None) -> dict[str, t.Any]:
     return {
         "base_url": str(d.get("base_url") or "").strip(),
         "api_key": str(d.get("api_key") or "").strip(),
-        "model": str(d.get("model") or "").strip(),
+        "model": str(d.get("model") or "").strip()[:128],
+        "assistant_model": str(d.get("assistant_model") or "").strip()[:128],
+        "assistant_models": _clean_model_list(d.get("assistant_models")),
         "auto_question": bool(d.get("auto_question", True)),
         "max_results": max_res,
         "verified_sig": str(d.get("verified_sig") or "").strip()[:64],
@@ -189,6 +210,12 @@ def _resolve_server_cfg(app: "flask.Flask") -> tuple[dict[str, t.Any], str, dict
             "base_url": u_cfg["base_url"] if has_own_creds else inst["base_url"],
             "api_key": u_cfg["api_key"] if has_own_creds else inst["api_key"],
             "model": u_cfg["model"] if has_own_creds else inst["model"],
+            "assistant_model": u_cfg["assistant_model"]
+            if ("assistant_model" in u_raw or has_own_creds)
+            else inst["assistant_model"],
+            "assistant_models": u_cfg["assistant_models"]
+            if ("assistant_models" in u_raw or has_own_creds)
+            else inst["assistant_models"],
             "auto_question": u_raw.get("auto_question", inst["auto_question"])
             if "auto_question" in u_raw
             else inst["auto_question"],
@@ -256,6 +283,64 @@ def _build_chat_completions_url(base_url: str, *, allow_private: bool) -> str:
     return urlunparse((scheme, parsed.netloc, final_path, parsed.params, parsed.query, ""))
 
 
+def _build_models_url(base_url: str, *, allow_private: bool) -> str:
+    chat_url = _build_chat_completions_url(base_url, allow_private=allow_private)
+    parsed = urlparse(chat_url)
+    path = parsed.path.rstrip("/")
+    if path.endswith("/chat/completions"):
+        prefix = path[: -len("/chat/completions")] or "/v1"
+        models_path = prefix.rstrip("/") + "/models"
+    else:
+        models_path = "/v1/models"
+    return urlunparse((parsed.scheme, parsed.netloc, models_path, "", "", ""))
+
+
+def _fetch_upstream_models(base_url: str, api_key: str, *, allow_private: bool, timeout: int = 12) -> list[str]:
+    models_url = _build_models_url(base_url, allow_private=allow_private)
+    headers = _build_headers(models_url, api_key)
+    headers["Accept"] = "application/json"
+
+    raw_bytes = b""
+    if _curl_requests is not None:
+        resp = _curl_requests.get(
+            models_url,
+            headers=headers,
+            timeout=timeout,
+            allow_redirects=allow_private,
+        )
+        try:
+            if resp.status_code >= 400:
+                raise ValueError(_extract_upstream_error(resp.content[:8192], int(resp.status_code)))
+            raw_bytes = resp.content[:1048576]
+        finally:
+            resp.close()
+    else:
+        req = urllib.request.Request(models_url, headers=headers, method="GET")
+        ctx = ssl.create_default_context()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                raw_bytes = resp.read(1048576)
+        except urllib.error.HTTPError as exc:
+            raise ValueError(_extract_upstream_error(exc.read(8192), int(exc.code))) from exc
+
+    obj = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+    candidates: list[str] = []
+    items = obj.get("data") if isinstance(obj, dict) else (obj if isinstance(obj, list) else [])
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict) and item.get("id"):
+                candidates.append(str(item["id"]).strip()[:128])
+            elif isinstance(item, str) and item.strip():
+                candidates.append(item.strip()[:128])
+    seen: set[str] = set()
+    out: list[str] = []
+    for m in candidates:
+        if m and m not in seen:
+            seen.add(m)
+            out.append(m)
+    return out
+
+
 def _extract_upstream_error(body_bytes: bytes, status: int) -> str:
     text = body_bytes.decode("utf-8", errors="replace").strip()
     try:
@@ -308,7 +393,8 @@ def _build_messages(query: str, sources: list[dict[str, str]]) -> list[dict[str,
         "- Never invent citations or URLs outside the numbered results.\n"
         "- Use fenced code blocks for code/commands when helpful.\n"
         "- Do not add a 'Sources:' bibliography at the end (the UI renders clickable source chips automatically).\n"
-        "- If the search results are insufficient or conflicting, state that briefly."
+        "- If the search results are insufficient or conflicting, state that briefly.\n"
+        "- At the very end of your response, add a line containing only `---FOLLOWUPS---` followed by 3 short, natural follow-up questions on separate lines starting with `- ` (do not put citation numbers in follow-up questions)."
     )
 
     if sources:
@@ -439,6 +525,70 @@ def _iter_upstream_events(
         yield ("error", _extract_upstream_error(exc.read(16384), int(exc.code)))
 
 
+def resolve_runtime_ai(
+    app: "flask.Flask", data: dict[str, t.Any] | None, *, require_verified: bool
+) -> dict[str, t.Any]:
+    """Return resolved runtime AI credentials & model config for Quick Answer and Assistant."""
+    payload = data if isinstance(data, dict) else {}
+    server_cfg, scope, user = _resolve_server_cfg(app)
+    scope_key = f"{scope}:{user['id'] if user else ('anon' if scope == 'browser' else 'instance')}"
+    client_cfg = payload.get("client_config") if isinstance(payload.get("client_config"), dict) else {}
+
+    base_url = str(client_cfg.get("base_url") or "").strip() or server_cfg["base_url"]
+    qa_model = str(client_cfg.get("model") or "").strip() or server_cfg["model"]
+    asst_model = (
+        str(client_cfg.get("assistant_model") or "").strip()
+        or server_cfg["assistant_model"]
+        or qa_model
+    )
+    asst_models = _clean_model_list(
+        client_cfg.get("assistant_models")
+        if "assistant_models" in client_cfg
+        else server_cfg["assistant_models"]
+    )
+    clear_key = bool(client_cfg.get("clear_api_key"))
+    typed_key = str(client_cfg.get("api_key") or "").strip()
+    api_key = "" if clear_key else (typed_key if typed_key else server_cfg["api_key"])
+    max_results = server_cfg["max_results"]
+    if "max_results" in client_cfg:
+        try:
+            max_results = max(3, min(MAX_ALLOWED_RESULTS, int(client_cfg["max_results"])))
+        except (TypeError, ValueError):
+            pass
+
+    if not base_url or not qa_model:
+        raise ValueError("Configure and test your OpenAI-compatible Endpoint URL and Model first.")
+
+    cred_sig = _cred_fingerprint(base_url, qa_model, api_key)
+    if require_verified:
+        if scope in ("account", "instance") and not client_cfg:
+            if not _is_cfg_verified(server_cfg):
+                raise ValueError("Test and save your AI endpoint before using Quick Answer or Assistant.")
+        else:
+            ttl = TEST_TOKEN_TTL_BROWSER if scope == "browser" else TEST_TOKEN_TTL_SERVER
+            tok = str(client_cfg.get("test_token") or "").strip()
+            server_matches = scope in ("account", "instance") and server_cfg.get("verified_sig") == cred_sig
+            if not server_matches and not _verify_test_token(app, tok, scope_key, cred_sig, ttl=ttl):
+                raise ValueError("Test and save your AI endpoint before using Quick Answer or Assistant.")
+
+    allow_private = ALLOW_PRIVATE_URLS or scope in ("account", "instance")
+    endpoint_url = _build_chat_completions_url(base_url, allow_private=allow_private)
+    return {
+        "endpoint_url": endpoint_url,
+        "base_url": base_url,
+        "api_key": api_key,
+        "qa_model": qa_model,
+        "assistant_model": asst_model,
+        "assistant_models": asst_models,
+        "max_results": max_results,
+        "allow_private": allow_private,
+        "scope": scope,
+        "scope_key": scope_key,
+        "cred_sig": cred_sig,
+        "user": user,
+    }
+
+
 class SXNGPlugin(Plugin):
     """Stream grounded OpenAI-compatible Quick Answers on `?` queries or button click."""
 
@@ -471,6 +621,8 @@ class SXNGPlugin(Plugin):
                     "ready": bool(configured and verified),
                     "base_url": cfg["base_url"],
                     "model": cfg["model"],
+                    "assistant_model": cfg["assistant_model"],
+                    "assistant_models": cfg["assistant_models"],
                     "has_api_key": bool(cfg["api_key"]),
                     "api_key_hint": _mask_key(cfg["api_key"]),
                     "auto_question": bool(cfg["auto_question"]),
@@ -537,6 +689,8 @@ class SXNGPlugin(Plugin):
                         "base_url": base_url,
                         "api_key": api_key,
                         "model": model,
+                        "assistant_model": data.get("assistant_model", current["assistant_model"]),
+                        "assistant_models": data.get("assistant_models", current["assistant_models"]),
                         "auto_question": data.get("auto_question", current["auto_question"]),
                         "max_results": data.get("max_results", current["max_results"]),
                         "verified_sig": cred_sig,
@@ -562,12 +716,89 @@ class SXNGPlugin(Plugin):
                     "ready": bool(configured and verified),
                     "base_url": updated["base_url"],
                     "model": updated["model"],
+                    "assistant_model": updated["assistant_model"],
+                    "assistant_models": updated["assistant_models"],
                     "has_api_key": bool(updated["api_key"]),
                     "api_key_hint": _mask_key(updated["api_key"]),
                     "auto_question": bool(updated["auto_question"]),
                     "max_results": int(updated["max_results"]),
                 }
             )
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+
+        @app.route("/tailor/ai/assistant-prefs", methods=["POST"], endpoint="tailor_ai_assistant_prefs")
+        def tailor_ai_assistant_prefs():
+            if not _require_csrf():
+                return flask.jsonify({"error": "Missing security header"}), 403
+            current, scope, user = _resolve_server_cfg(app)
+            if scope == "browser":
+                return flask.jsonify({"ok": True, "scope": "browser"})
+            data = flask.request.get_json(silent=True) or {}
+            next_cfg = dict(current)
+            if "assistant_model" in data:
+                next_cfg["assistant_model"] = str(data.get("assistant_model") or "").strip()[:128]
+            if "assistant_models" in data:
+                next_cfg["assistant_models"] = _clean_model_list(data.get("assistant_models"))
+            updated = _clean_cfg(next_cfg)
+            if scope == "account" and user is not None:
+                from searx.plugins.tailor import accounts as tailor_accounts
+
+                tailor_accounts.save_user_ai(user["id"], updated)
+            else:
+                _save_instance_cfg(updated)
+            resp = flask.jsonify(
+                {
+                    "ok": True,
+                    "assistant_model": updated["assistant_model"],
+                    "assistant_models": updated["assistant_models"],
+                }
+            )
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+
+        @app.route("/tailor/ai/models", methods=["GET", "POST"], endpoint="tailor_ai_models")
+        def tailor_ai_models():
+            data = (flask.request.get_json(silent=True) or {}) if flask.request.method == "POST" else {}
+            if flask.request.method == "POST" and not _require_csrf():
+                return flask.jsonify({"error": "Missing security header"}), 403
+            server_cfg, scope, _ = _resolve_server_cfg(app)
+            client_cfg = data.get("client_config") if isinstance(data.get("client_config"), dict) else {}
+            base_url = str(client_cfg.get("base_url") or "").strip() or server_cfg["base_url"]
+            typed_key = str(client_cfg.get("api_key") or "").strip()
+            api_key = typed_key if typed_key else server_cfg["api_key"]
+            allow_private = ALLOW_PRIVATE_URLS or scope in ("account", "instance")
+            try:
+                if not base_url:
+                    raise ValueError("Enter Endpoint Base URL first.")
+                models = _fetch_upstream_models(
+                    base_url,
+                    api_key,
+                    allow_private=allow_private,
+                    timeout=12,
+                )
+                resp = flask.jsonify(
+                    {
+                        "ok": True,
+                        "models": models,
+                        "remote_models": models,
+                        "qa_model": server_cfg["model"],
+                        "default_model": server_cfg["assistant_model"] or server_cfg["model"],
+                        "saved_models": server_cfg["assistant_models"],
+                    }
+                )
+            except Exception as exc:
+                resp = flask.jsonify(
+                    {
+                        "ok": False,
+                        "models": [],
+                        "remote_models": [],
+                        "qa_model": server_cfg["model"],
+                        "default_model": server_cfg["assistant_model"] or server_cfg["model"],
+                        "saved_models": server_cfg["assistant_models"],
+                        "error": str(exc),
+                    }
+                )
             resp.headers["Cache-Control"] = "no-store"
             return resp
 
@@ -787,5 +1018,9 @@ class SXNGPlugin(Plugin):
             resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
             resp.headers["X-Accel-Buffering"] = "no"
             return resp
+
+        from searx.plugins.tailor.assistant import register_assistant_routes
+
+        register_assistant_routes(app, plugin_id=self.id)
 
         return True

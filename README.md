@@ -21,15 +21,20 @@ Each plugin in `tailor` is modular—enable all four or pick only the pieces you
   - **Installable Mobile & Desktop Web App (PWA):** theme-aware Web App Manifest (`192×192`, `512×512`, maskable, and `180×180` Apple touch icons), iOS/Android standalone status-bar & safe-area inset support, and a privacy-preserving Service Worker that caches only static UI assets with an offline fallback screen.
   - Mobile-first search bar and full-screen autocomplete sheet without horizontal overflow.
   - Synthesizes theme templates against your running SearXNG container at startup so upstream engine, locale, and preference updates keep working automatically.
-- **Quick Answer AI (`searx.plugins.tailor.ai.SXNGPlugin`)**
-  - Connect and verify any OpenAI-compatible API (OpenAI, OpenRouter, Azure OpenAI, Groq, Ollama, LiteLLM) from Preferences or your Account modal—a mandatory **Test connection** check unlocks saving so the **Quick Answer** button and `?` auto-trigger only appear when your endpoint is confirmed working.
-  - Streams grounded Markdown answers with clickable inline `[1]` `[2]` citations and source chips—automatically when a search query ends with `?`, or on demand via the **Quick Answer** button in the tabs bar.
+- **Quick Answer & Assistant AI (`searx.plugins.tailor.ai.SXNGPlugin`)**
+  - Connect and verify any OpenAI-compatible API (OpenAI, OpenRouter, Azure OpenAI, Groq, Ollama, LiteLLM) from Preferences or your Account modal—a mandatory **Test connection** check unlocks saving so **Quick Answer**, **Assistant**, and `?` auto-triggers only appear when your endpoint is confirmed working.
+  - **Quick Answer:** streams grounded Markdown answers with clickable inline `[1]` `[2]` citations, numbered **References**, and suggested follow-ups—automatically when a search query ends with `?`, or on demand via the **Quick Answer** button in the tabs bar.
+  - **Assistant (`/assistant`):** full-page multi-turn chat workspace with persistent, searchable thread history synced to your account:
+    - **Separate model selection:** configure a fast model for Quick Answer + automatic 3–6 word thread title derivation, while picking any `/models`-discovered or custom reasoning/coding/vision model in Assistant.
+    - **Live SearXNG `web_search` tool loop:** toggleable per-turn web search that executes internal SearXNG metasearches (honoring your domain boost/lower/block rules) and displays an expandable reasoning & search trace with clickable sources.
+    - **Seamless Quick Answer handoff:** click any suggested follow-up, type a question, or press **Continue in Assistant →** on a Quick Answer card to open `/assistant` pre-populated with your search prompt, answer, citations, and follow-up turn.
+    - **Image attachments:** paste, drag-and-drop, or upload up to 4 images per message (client-side resized for vision-capable models), plus manual inline thread renaming at any time.
 - **Domain Ranking & Blocking (`searx.plugins.tailor.domains.SXNGPlugin`)**
   - Click the slider icon next to any search result to **Raise** (`2.5×` score), **Lower** (`0.3×` score), or **Block** a domain (automatically matching subdomains).
   - Manage, search, and bulk-add rules from the **Domains** modal in the header.
 - **Multi-Device Sync & Custom `!bangs` (`searx.plugins.tailor.accounts.SXNGPlugin`)**
   - Optional, self-contained SQLite account store (`scrypt` password hashes + rolling `HttpOnly` session cookies) designed for private, home-lab, or Tailscale/VPN SearXNG deployments.
-  - Syncs SearXNG preferences (respecting `preferences.lock` in `settings.yml`), domain ranking/block rules, Quick Answer AI endpoint settings, and personal `!bang` shortcuts (`https://example.com/search?q=%s`) across desktop and mobile browsers.
+  - Syncs SearXNG preferences (respecting `preferences.lock` in `settings.yml`), domain ranking/block rules, Quick Answer & Assistant AI configuration, Assistant chat threads, and personal `!bang` shortcuts (`https://example.com/search?q=%s`) across desktop and mobile browsers.
 
 ## Quick Start (Docker Compose)
 
@@ -88,13 +93,14 @@ All settings have sensible defaults and can be overridden via container environm
 | Variable | Default | Description |
 | --- | --- | --- |
 | `SEARXNG_TAILOR_DOMAIN_RULES` | `/etc/searxng/domain_rules.json` | JSON file storing global/anonymous domain boost, lower, and block rules. |
-| `SEARXNG_TAILOR_ACCOUNTS_DB` | `/etc/searxng/accounts.db` | SQLite database path for synced accounts, preferences, domain rules, and custom `!bangs`. |
+| `SEARXNG_TAILOR_ACCOUNTS_DB` | `/etc/searxng/accounts.db` | SQLite database path for synced accounts, preferences, domain rules, Assistant threads, and custom `!bangs`. |
 | `SEARXNG_TAILOR_ALLOW_REGISTRATION` | `true` | Set to `false` after creating your accounts to lock down new sign-ups. |
 | `SEARXNG_TAILOR_SESSION_DAYS` | `365` | Rolling session lifetime (in days) for signed-in devices. |
 | `SEARXNG_TAILOR_AI_CONFIG` | `/etc/searxng/ai_config.json` | Instance-level Quick Answer AI config file (used when `tailor.accounts` is disabled). |
 | `SEARXNG_TAILOR_AI_BASE_URL` | *(unset)* | Optional default OpenAI-compatible base URL (e.g. `https://api.openai.com/v1`). |
 | `SEARXNG_TAILOR_AI_API_KEY` | *(unset)* | Optional default API key for Quick Answer. |
 | `SEARXNG_TAILOR_AI_MODEL` | *(unset)* | Optional default model ID (e.g. `gpt-4o-mini`). |
+| `SEARXNG_TAILOR_AI_ALLOW_PRIVATE_URLS` | `false` | Allow browser-scoped (unsigned-in) AI configurations to connect to private/LAN or non-HTTPS URLs. |
 | `SEARXNG_TAILOR_CACHE_DIR` | `/tmp/searxng-tailor-<uid>` | Directory where synthesized theme templates are cached at startup. |
 
 ## Adding Custom Color Palettes

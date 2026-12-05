@@ -1,0 +1,190 @@
+{% extends '__TAILOR_THEME__/base.html' %}
+{% block title %}Assistant - {% endblock %}
+
+{% block content %}
+<div id="tailor-assistant-app"
+     class="tailor-asst-shell"
+     data-initial-thread="{{ assistant_initial_thread | default('') }}"
+     data-ai-ready="{{ '1' if (tailor_ai_ready | default(false)) else '0' }}">
+
+  <div id="tailor-asst-backdrop" class="tailor-asst-backdrop" hidden></div>
+
+  <aside id="tailor-asst-sidebar" class="tailor-asst-sidebar" aria-label="Assistant threads">
+    <div class="tailor-asst-sidebar-top">
+      <div class="tailor-asst-brand-row">
+        <a href="{{ url_for('index') }}" class="tailor-asst-brand" title="Back to search">
+          searx<span class="tailor-dot">.</span>
+        </a>
+        <div class="tailor-asst-brand-actions">
+          <a href="{{ url_for('index') }}" class="tailor-asst-icon-btn" title="Web Search" aria-label="Web Search">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.8" cy="8.8" r="5.6"/><path d="M13 13l4 4"/></svg>
+          </a>
+          <button type="button" id="tailor-asst-new-btn" class="tailor-asst-icon-btn is-accent" title="New thread" aria-label="New thread">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4v12M4 10h12"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="tailor-asst-search-wrap">
+        <svg class="tailor-asst-search-icon" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8.8" cy="8.8" r="5.5"/><path d="M13 13l3.8 3.8"/></svg>
+        <input type="search" id="tailor-asst-search" placeholder="Search threads" autocomplete="off" spellcheck="false">
+      </div>
+    </div>
+
+    <div class="tailor-asst-threads-wrap">
+      <div id="tailor-asst-threads" class="tailor-asst-threads" role="navigation" aria-label="Conversation history"></div>
+    </div>
+
+    <div class="tailor-asst-sidebar-foot">
+      <button type="button" class="tailor-asst-foot-btn" data-open-ai-settings="1" title="Configure AI endpoint &amp; models">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 1.5L3.2 9.1h4.3l-.7 5.4 6-7.6H8.5l.7-5.4z"/></svg>
+        <span>AI Models</span>
+      </button>
+      <a href="{{ url_for('preferences') }}" class="tailor-asst-foot-btn" title="Preferences">
+        <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="2.8"/><path d="M16.2 10a6.2 6.2 0 0 0-.1-1l1.7-1.3-1.6-2.8-2 .7a6.2 6.2 0 0 0-1.7-1l-.3-2.1H8.8l-.3 2.1a6.2 6.2 0 0 0-1.7 1l-2-.7-1.6 2.8L4.9 9a6.2 6.2 0 0 0 0 2l-1.7 1.3 1.6 2.8 2-.7c.5.4 1.1.8 1.7 1l.3 2.1h3.4l.3-2.1c.6-.2 1.2-.6 1.7-1l2 .7 1.6-2.8-1.7-1.3c.1-.3.1-.7.1-1z"/></svg>
+        <span>Settings</span>
+      </a>
+    </div>
+  </aside>
+
+  <section class="tailor-asst-main">
+    <header class="tailor-asst-topbar">
+      <div class="tailor-asst-topbar-left">
+        <button type="button" id="tailor-asst-sidebar-toggle" class="tailor-asst-icon-btn" title="Toggle sidebar" aria-label="Toggle sidebar">
+          <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="15" height="13" rx="2.2"/><path d="M7.5 3.5v13"/></svg>
+        </button>
+
+        <div class="tailor-asst-title-wrap">
+          <button type="button" id="tailor-asst-title-btn" class="tailor-asst-title-btn" title="Click to rename thread">
+            <span id="tailor-asst-title-text">New Thread</span>
+            <svg class="tailor-asst-title-pen" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.3 2.2a1.5 1.5 0 0 1 2.1 2.1L5.2 12.5 2 13.3l.8-3.2 8.5-7.9z"/></svg>
+          </button>
+          <input type="text" id="tailor-asst-title-input" class="tailor-asst-title-input" maxlength="120" hidden>
+        </div>
+      </div>
+
+      <div class="tailor-asst-topbar-right">
+        <button type="button" id="tailor-asst-top-new" class="tailor-asst-icon-btn" title="New thread" aria-label="New thread">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4v12M4 10h12"/></svg>
+        </button>
+        <a href="{{ url_for('index') }}" class="tailor-asst-search-pill" title="Return to web search">
+          <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.8" cy="8.8" r="5.5"/><path d="M13 13l3.8 3.8"/></svg>
+          <span>Search</span>
+        </a>
+        {% if tailor_has_accounts | default(true) %}
+        <button type="button" class="tailor-account-trigger{% if tailor_account %} is-logged-in{% endif %}" data-open-account="1" title="{% if tailor_account %}Signed in as {{ tailor_account.username }}{% else %}Sign in to sync across devices{% endif %}">
+          {% if tailor_account %}
+            <span class="tailor-acct-avatar">{{ tailor_account.username[0]|upper }}</span>
+            <span class="tailor-acct-label">{{ tailor_account.username }}</span>
+          {% else %}
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="6.5" r="3.2"/><path d="M3.8 17c.7-3 3.2-4.8 6.2-4.8s5.5 1.8 6.2 4.8"/></svg>
+            <span class="tailor-acct-label">Sign in</span>
+          {% endif %}
+        </button>
+        {% endif %}
+      </div>
+    </header>
+
+    <div id="tailor-asst-scroll" class="tailor-asst-scroll">
+      <div id="tailor-asst-setup" class="tailor-asst-setup" hidden>
+        <div class="tailor-asst-setup-card">
+          <div class="tailor-asst-setup-icon">⚡</div>
+          <h2>Connect an AI Endpoint</h2>
+          <p>Configure and verify any OpenAI-compatible API endpoint to start multi-turn Assistant chats with live SearXNG web search.</p>
+          <button type="button" class="tailor-primary-btn" data-open-ai-settings="1">Configure AI Settings</button>
+        </div>
+      </div>
+
+      <div id="tailor-asst-empty" class="tailor-asst-empty" hidden>
+        <div class="tailor-asst-empty-logo">
+          <span>searx<span class="tailor-dot">.</span></span>
+          <span class="tailor-asst-badge">Assistant</span>
+        </div>
+        <p class="tailor-asst-empty-sub">Multi-turn chat with live metasearch grounding, citations, and model switching.</p>
+        <div class="tailor-asst-starters">
+          <button type="button" class="tailor-asst-starter" data-prompt="Summarize the most notable open-source releases this week and cite sources.">
+            <span class="tailor-asst-starter-title">Recent releases</span>
+            <span class="tailor-asst-starter-sub">Search &amp; summarize with live citations</span>
+          </button>
+          <button type="button" class="tailor-asst-starter" data-prompt="Compare SQLite WAL mode vs rollback journal for read-heavy web services.">
+            <span class="tailor-asst-starter-title">Technical comparison</span>
+            <span class="tailor-asst-starter-sub">Clear trade-offs &amp; configuration tips</span>
+          </button>
+          <button type="button" class="tailor-asst-starter" data-prompt="Check current Linux kernel stable & LTS versions and their EOL dates.">
+            <span class="tailor-asst-starter-title">Live version lookup</span>
+            <span class="tailor-asst-starter-sub">Verify up-to-date facts via SearXNG</span>
+          </button>
+          <button type="button" class="tailor-asst-starter" data-prompt="Explain how Content-Security-Policy nonces work and show a minimal Nginx/Flask example.">
+            <span class="tailor-asst-starter-title">Code walkthrough</span>
+            <span class="tailor-asst-starter-sub">Step-by-step explanation &amp; snippet</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="tailor-asst-messages" class="tailor-asst-messages"></div>
+    </div>
+
+    <div class="tailor-asst-composer-outer">
+      <form id="tailor-asst-composer" class="tailor-asst-composer">
+        <div id="tailor-asst-attachments" class="tailor-asst-attachments" hidden></div>
+        <textarea id="tailor-asst-input" rows="1" placeholder="Ask anything..." autocomplete="off"></textarea>
+        <div class="tailor-asst-composer-bar">
+          <div class="tailor-asst-composer-left">
+            <input type="file" id="tailor-asst-file" accept="image/*" multiple hidden>
+            <button type="button" id="tailor-asst-attach-btn" class="tailor-asst-tool-icon" title="Attach image (or paste from clipboard)" aria-label="Attach image">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4.2v11.6M4.2 10h11.6"/></svg>
+            </button>
+
+            <div class="tailor-asst-model-picker">
+              <button type="button" id="tailor-asst-model-btn" class="tailor-asst-pill" aria-haspopup="true" aria-expanded="false" title="Switch Assistant model">
+                <span class="tailor-asst-model-dot"></span>
+                <span id="tailor-asst-model-label">Model</span>
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 6.2L8 10l3.8-3.8"/></svg>
+              </button>
+
+              <div id="tailor-asst-model-menu" class="tailor-asst-popover" hidden>
+                <div class="tailor-asst-popover-head">
+                  <input type="text" id="tailor-asst-model-custom" placeholder="Filter or enter model ID…" autocomplete="off" autocapitalize="none" spellcheck="false">
+                  <button type="button" id="tailor-asst-model-refresh" class="tailor-asst-mini-btn" title="Refresh /models from endpoint">↻</button>
+                </div>
+                <div id="tailor-asst-model-list" class="tailor-asst-model-list"></div>
+                <div class="tailor-asst-popover-foot">
+                  <label class="tailor-asst-default-chk">
+                    <input type="checkbox" id="tailor-asst-save-default" checked>
+                    <span>Set selection as default Assistant model</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <button type="button" id="tailor-asst-web-btn" class="tailor-asst-pill is-active" aria-pressed="true" title="Allow the model to run live SearXNG web searches">
+              <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7.2"/><path d="M2.8 10h14.4"/><path d="M10 2.8c2 2.1 3.1 4.6 3.1 7.2S12 15.1 10 17.2c-2-2.1-3.1-4.6-3.1-7.2S8 4.9 10 2.8z"/></svg>
+              <span id="tailor-asst-web-label">Web Search</span>
+            </button>
+          </div>
+
+          <div class="tailor-asst-composer-right">
+            <button type="button" id="tailor-asst-stop-btn" class="tailor-asst-send-btn is-stop" title="Stop generating" aria-label="Stop generating" hidden>
+              <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor"><rect x="5" y="5" width="10" height="10" rx="2"/></svg>
+            </button>
+            <button type="submit" id="tailor-asst-send-btn" class="tailor-asst-send-btn" title="Send message" aria-label="Send message">
+              <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15.8V4.2"/><path d="M5.2 9L10 4.2 14.8 9"/></svg>
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </section>
+</div>
+
+<div id="tailor-asst-lightbox" class="tailor-modal-backdrop" hidden>
+  <div class="tailor-asst-lightbox-inner">
+    <button type="button" id="tailor-asst-lightbox-close" class="tailor-modal-close" aria-label="Close preview">×</button>
+    <img id="tailor-asst-lightbox-img" src="" alt="Attached image preview">
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script defer src="{{ url_for('static', filename='assistant.js') }}"></script>
+{% endblock %}

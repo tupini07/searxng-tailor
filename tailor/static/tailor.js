@@ -553,17 +553,36 @@
 
   if (domainsModal) fetchRules();
 
-  /* === Quick Answer (AI) Streaming & Settings === */
+  /* === Quick Answer (AI) Streaming, Assistant Handoff & Settings === */
   const AI_LOCAL_KEY = "tailor_ai_browser_cfg_v1";
+  const ASST_HANDOFF_KEY = "tailor_asst_pending_followup_v1";
   const aiModal = document.getElementById("tailor-ai-modal");
   const qaTrigger = document.getElementById("tailor-qa-trigger");
   const qaCard = document.getElementById("tailor-qa-card");
   const qaBody = document.getElementById("tailor-qa-body");
   const qaSources = document.getElementById("tailor-qa-sources");
+  const qaAssistantBox = document.getElementById("tailor-qa-assistant");
+  const qaFollowupsEl = document.getElementById("tailor-qa-followups");
+  const qaFollowupForm = document.getElementById("tailor-qa-followup-form");
+  const qaFollowupInput = document.getElementById("tailor-qa-followup-input");
+  const qaContinueBtn = document.getElementById("tailor-qa-continue-btn");
   const qaModelBadge = document.getElementById("tailor-qa-model");
   const qaSpinner = document.getElementById("tailor-qa-spinner");
   const qaRegenBtn = document.getElementById("tailor-qa-regen");
   const qaCloseBtn = document.getElementById("tailor-qa-close");
+
+  const parseModelsList = (raw) => {
+    const items = Array.isArray(raw) ? raw : String(raw || "").split(/[\n,]+/);
+    const out = [];
+    const seen = new Set();
+    for (const item of items) {
+      const m = String(item || "").trim();
+      if (!m || m.length > 160 || seen.has(m)) continue;
+      seen.add(m);
+      out.push(m);
+    }
+    return out;
+  };
 
   const aiState = {
     loaded: false,
@@ -573,6 +592,8 @@
     ready: false,
     base_url: "",
     model: "",
+    assistant_model: "",
+    assistant_models: [],
     has_api_key: false,
     api_key_hint: "",
     auto_question: true,
@@ -583,6 +604,9 @@
     answered: false,
     streaming: false,
     abortCtrl: null,
+    lastQaSeed: null,
+    seededThreadId: "",
+    handoffBusy: false,
   };
 
   const loadBrowserAiCfg = () => {
@@ -606,7 +630,7 @@
   const syncAiButtonsVisibility = () => {
     const show = Boolean(aiState.ready);
     if (qaTrigger) qaTrigger.hidden = !show;
-    document.querySelectorAll(".tailor-top-ai-trigger").forEach((btn) => {
+    document.querySelectorAll(".tailor-top-ai-trigger, [data-ai-ready-only]").forEach((btn) => {
       btn.hidden = !show;
     });
     if (!show && qaCard) {
@@ -614,17 +638,23 @@
       qaCard.hidden = true;
       if (qaTrigger) qaTrigger.setAttribute("aria-expanded", "false");
     }
+    try {
+      window.dispatchEvent(new CustomEvent("tailor:ai-status-changed", { detail: { ...aiState } }));
+    } catch (_) {}
   };
 
   const updateAiMetaBadges = () => {
     const metaEl = document.getElementById("tailor-sync-ai-meta");
     if (metaEl) {
       if (aiState.ready) {
-        metaEl.textContent = `${aiState.model} · verified ✓`;
+        const asstLabel = aiState.assistant_model && aiState.assistant_model !== aiState.model
+          ? ` · Assistant: ${aiState.assistant_model}`
+          : "";
+        metaEl.textContent = `${aiState.model}${asstLabel} · verified ✓`;
       } else if (aiState.configured) {
         metaEl.textContent = `${aiState.model} · test required`;
       } else {
-        metaEl.textContent = "Configure & test OpenAI endpoint";
+        metaEl.textContent = "Configure Quick Answer & Assistant models";
       }
     }
     syncAiButtonsVisibility();
@@ -667,6 +697,8 @@
         aiState.scope = d.scope || "instance";
         aiState.base_url = d.base_url || "";
         aiState.model = d.model || "";
+        aiState.assistant_model = d.assistant_model || d.model || "";
+        aiState.assistant_models = parseModelsList(d.assistant_models || []);
         aiState.has_api_key = Boolean(d.has_api_key);
         aiState.api_key_hint = d.api_key_hint || "";
         aiState.auto_question = d.auto_question !== false;
@@ -678,6 +710,8 @@
         if (aiState.scope === "browser" && aiState.browserCfg?.base_url && aiState.browserCfg?.model) {
           aiState.base_url = aiState.browserCfg.base_url;
           aiState.model = aiState.browserCfg.model;
+          aiState.assistant_model = aiState.browserCfg.assistant_model || aiState.browserCfg.model;
+          aiState.assistant_models = parseModelsList(aiState.browserCfg.assistant_models || []);
           aiState.has_api_key = Boolean(aiState.browserCfg.api_key);
           aiState.api_key_hint = aiState.browserCfg.api_key ? "saved in browser" : "";
           aiState.auto_question = aiState.browserCfg.auto_question !== false;
@@ -709,6 +743,8 @@
   const populateAiModal = () => {
     const urlInp = document.getElementById("tailor-ai-url");
     const modelInp = document.getElementById("tailor-ai-model");
+    const asstModelInp = document.getElementById("tailor-ai-assistant-model");
+    const asstModelsInp = document.getElementById("tailor-ai-assistant-models");
     const keyInp = document.getElementById("tailor-ai-key");
     const keyBadge = document.getElementById("tailor-ai-key-badge");
     const keyHint = document.getElementById("tailor-ai-key-hint");
@@ -720,6 +756,13 @@
 
     if (urlInp) urlInp.value = aiState.base_url || "";
     if (modelInp) modelInp.value = aiState.model || "";
+    if (asstModelInp) {
+      asstModelInp.value =
+        aiState.assistant_model && aiState.assistant_model !== aiState.model ? aiState.assistant_model : "";
+    }
+    if (asstModelsInp) {
+      asstModelsInp.value = (aiState.assistant_models || []).join(", ");
+    }
     if (keyInp) {
       keyInp.value = "";
       keyInp.placeholder = aiState.has_api_key ? "Leave blank to keep saved key" : "sk-...";
@@ -741,7 +784,7 @@
             : "Stored on your SearXNG server (optional for local endpoints without auth).";
     }
     if (subEl && aiState.scope === "account" && state.account) {
-      subEl.innerHTML = `Synced to account <strong>${escapeHtml(state.account)}</strong>. Triggers on <strong>Quick Answer</strong> or queries ending with <code>?</code>.`;
+      subEl.innerHTML = `Synced to account <strong>${escapeHtml(state.account)}</strong>. Powers <strong>Quick Answer</strong> (<code>?</code>) &amp; <strong>Assistant</strong>.`;
     }
     if (autoQ) autoQ.checked = aiState.auto_question !== false;
     if (maxSel) maxSel.value = String([5, 8, 12].includes(aiState.max_results) ? aiState.max_results : 8);
@@ -750,7 +793,7 @@
     aiState.lastTest = { formKey: "", token: "" };
     syncSaveButtonState();
     if (aiState.configured && !aiState.ready) {
-      showAiStatus("Click 'Test connection' to verify and enable Quick Answer.");
+      showAiStatus("Click 'Test connection' to verify and enable Quick Answer & Assistant.");
     }
   };
 
@@ -919,6 +962,31 @@
     return { items, favByUrl };
   };
 
+  const splitFollowupsFromMarkdown = (rawText) => {
+    const str = String(rawText || "");
+    const fullMatch = str.match(/\n\s*---+\s*FOLLOWUPS\s*---+([\s\S]*)$/i);
+    let cleanMd = str;
+    const followups = [];
+    if (fullMatch) {
+      cleanMd = str.slice(0, fullMatch.index);
+      const tail = fullMatch[1] || "";
+      for (const rawLine of tail.split(/\r?\n/)) {
+        const m = rawLine.match(/^\s*(?:[-*•↪↳]|\d+[.)])\s+(.+?)\s*$/);
+        if (!m) continue;
+        const q = m[1].replace(/^\*\*|\*\*$/g, "").replace(/^["“]|["”]$/g, "").trim();
+        if (q.length >= 6 && q.length <= 180 && followups.length < 4) {
+          followups.push(q);
+        }
+      }
+    } else {
+      cleanMd = str.replace(
+        /\n\s*(?:---+\s*(?:F(?:O(?:L(?:L(?:O(?:W(?:U(?:P(?:S(?:\s*-*)?)?)?)?)?)?)?)?)?)?|--)\s*$/i,
+        ""
+      );
+    }
+    return { cleanMd: cleanMd.trimEnd(), followups };
+  };
+
   const renderSourceStrip = (sources, citedSet, favByUrl) => {
     if (!qaSources) return;
     if (!sources || !sources.length) {
@@ -931,37 +999,130 @@
       : sources.slice(0, Math.min(4, sources.length)).map((_, i) => i + 1);
 
     qaSources.innerHTML = "";
+    const label = document.createElement("div");
+    label.className = "tailor-qa-refs-heading";
+    label.textContent = "References";
+    qaSources.appendChild(label);
+
+    const list = document.createElement("div");
+    list.className = "tailor-qa-refs-list";
+
     indices.forEach((idx) => {
       const src = sources[idx - 1];
       if (!src) return;
-      const a = document.createElement("a");
-      a.className = "tailor-qa-source-chip";
-      a.href = src.url;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      a.title = src.title;
+      const row = document.createElement("a");
+      row.className = "tailor-qa-ref-row";
+      row.href = src.url;
+      row.target = "_blank";
+      row.rel = "noopener noreferrer";
+
+      const left = document.createElement("span");
+      left.className = "tailor-qa-ref-left";
 
       const num = document.createElement("span");
-      num.className = "tailor-qa-source-num";
-      num.textContent = String(idx);
-      a.appendChild(num);
+      num.className = "tailor-qa-ref-num";
+      num.textContent = `${idx}.`;
+      left.appendChild(num);
 
-      const favSrc = favByUrl.get(src.url);
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "tailor-qa-ref-title";
+      titleSpan.textContent = src.title || src.domain || normHost(src.url);
+      left.appendChild(titleSpan);
+      row.appendChild(left);
+
+      const pill = document.createElement("span");
+      pill.className = "tailor-qa-source-chip";
+      const favSrc = (favByUrl && favByUrl.get(src.url)) || src.favicon || "";
       if (favSrc) {
         const img = document.createElement("img");
         img.className = "tailor-qa-source-fav";
         img.src = favSrc;
         img.alt = "";
-        a.appendChild(img);
+        pill.appendChild(img);
       }
-
       const host = document.createElement("span");
       host.className = "tailor-qa-source-host";
       host.textContent = src.domain || normHost(src.url);
-      a.appendChild(host);
-      qaSources.appendChild(a);
+      pill.appendChild(host);
+      row.appendChild(pill);
+
+      list.appendChild(row);
     });
+    qaSources.appendChild(list);
     qaSources.hidden = false;
+  };
+
+  const renderQaAssistantSection = (followups) => {
+    if (!qaAssistantBox) return;
+    if (qaFollowupsEl) {
+      qaFollowupsEl.innerHTML = "";
+      if (Array.isArray(followups) && followups.length) {
+        followups.forEach((q) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "tailor-qa-followup-chip";
+          btn.innerHTML = `<span class="tailor-qa-followup-arrow" aria-hidden="true">↳</span><span>${escapeHtml(q)}</span>`;
+          btn.addEventListener("click", () => {
+            handoffToAssistant(q);
+          });
+          qaFollowupsEl.appendChild(btn);
+        });
+        qaFollowupsEl.hidden = false;
+      } else {
+        qaFollowupsEl.hidden = true;
+      }
+    }
+    qaAssistantBox.hidden = false;
+  };
+
+  const handoffToAssistant = async (followupText = "") => {
+    if (aiState.handoffBusy || !aiState.lastQaSeed) return;
+    aiState.handoffBusy = true;
+    const trimmedFollowup = String(followupText || "").trim();
+    if (qaContinueBtn) qaContinueBtn.disabled = true;
+    try {
+      let threadId = aiState.seededThreadId;
+      let justCreated = false;
+      if (!threadId) {
+        const res = await fetch("/tailor/assistant/threads", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Tailor-AI": "1",
+          },
+          body: JSON.stringify({
+            model: aiState.assistant_model || aiState.model || "",
+            web_search: true,
+            seed: aiState.lastQaSeed,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.thread?.id) {
+          throw new Error(data.error || "Could not create Assistant session");
+        }
+        threadId = data.thread.id;
+        aiState.seededThreadId = threadId;
+        justCreated = true;
+      }
+      if (trimmedFollowup || justCreated) {
+        try {
+          sessionStorage.setItem(
+            ASST_HANDOFF_KEY,
+            JSON.stringify({
+              thread_id: threadId,
+              followup: trimmedFollowup,
+              autotitle: justCreated,
+              ts: Date.now(),
+            })
+          );
+        } catch (_) {}
+      }
+      window.location.href = `/assistant?thread=${encodeURIComponent(threadId)}`;
+    } catch (err) {
+      alert(err?.message || "Could not open Assistant");
+      aiState.handoffBusy = false;
+      if (qaContinueBtn) qaContinueBtn.disabled = false;
+    }
   };
 
   const buildClientOverridePayload = () => {
@@ -970,6 +1131,8 @@
         base_url: aiState.browserCfg.base_url,
         api_key: aiState.browserCfg.api_key || "",
         model: aiState.browserCfg.model,
+        assistant_model: aiState.browserCfg.assistant_model || aiState.browserCfg.model,
+        assistant_models: parseModelsList(aiState.browserCfg.assistant_models || []),
         max_results: aiState.browserCfg.max_results || 8,
         test_token: aiState.browserCfg.test_token || "",
       };
@@ -1011,6 +1174,8 @@
     aiState.abortCtrl = ctrl;
     aiState.streaming = true;
 
+    aiState.lastQaSeed = null;
+    aiState.seededThreadId = "";
     qaCard.hidden = false;
     if (qaTrigger) qaTrigger.setAttribute("aria-expanded", "true");
     if (qaSpinner) qaSpinner.hidden = false;
@@ -1019,6 +1184,7 @@
       qaSources.hidden = true;
       qaSources.innerHTML = "";
     }
+    if (qaAssistantBox) qaAssistantBox.hidden = true;
     if (qaModelBadge && aiState.model) {
       qaModelBadge.textContent = aiState.model;
       qaModelBadge.hidden = false;
@@ -1028,6 +1194,7 @@
     const { items, favByUrl } = collectPageResults(aiState.max_results || 8);
     let fullText = "";
     let sources = items;
+    let usedModel = aiState.model || "";
     let lastCited = new Set();
 
     try {
@@ -1077,16 +1244,20 @@
             continue;
           }
           if (msg.type === "meta") {
-            if (msg.model && qaModelBadge) {
-              qaModelBadge.textContent = msg.model;
-              qaModelBadge.hidden = false;
+            if (msg.model) {
+              usedModel = msg.model;
+              if (qaModelBadge) {
+                qaModelBadge.textContent = msg.model;
+                qaModelBadge.hidden = false;
+              }
             }
             if (Array.isArray(msg.sources) && msg.sources.length) {
               sources = msg.sources;
             }
           } else if (msg.type === "delta" && msg.text) {
             fullText += msg.text;
-            const rendered = renderMarkdownWithCitations(fullText, sources);
+            const { cleanMd } = splitFollowupsFromMarkdown(fullText);
+            const rendered = renderMarkdownWithCitations(cleanMd, sources);
             lastCited = rendered.citedSet;
             qaBody.innerHTML = rendered.html;
           } else if (msg.type === "error") {
@@ -1095,11 +1266,26 @@
         }
       }
 
-      aiState.answered = Boolean(fullText.trim());
-      if (!fullText.trim()) {
+      const { cleanMd, followups } = splitFollowupsFromMarkdown(fullText);
+      aiState.answered = Boolean(cleanMd.trim());
+      if (!cleanMd.trim()) {
         qaBody.innerHTML = '<span class="tailor-qa-placeholder">No answer text was returned by the model.</span>';
       } else {
-        renderSourceStrip(sources, lastCited, favByUrl);
+        const finalRendered = renderMarkdownWithCitations(cleanMd, sources);
+        lastCited = finalRendered.citedSet;
+        qaBody.innerHTML = finalRendered.html;
+        const enrichedSources = (sources || []).map((s) => ({
+          ...s,
+          favicon: (favByUrl && favByUrl.get(s.url)) || s.favicon || "",
+        }));
+        renderSourceStrip(enrichedSources, lastCited, favByUrl);
+        aiState.lastQaSeed = {
+          query,
+          answer: cleanMd.trim(),
+          model: usedModel || aiState.model || "",
+          sources: enrichedSources,
+        };
+        renderQaAssistantSection(followups);
       }
     } catch (err) {
       if (err && err.name === "AbortError") return;
@@ -1145,6 +1331,24 @@
     });
   }
 
+  if (qaContinueBtn) {
+    qaContinueBtn.addEventListener("click", () => {
+      handoffToAssistant("");
+    });
+  }
+
+  if (qaFollowupForm) {
+    qaFollowupForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const q = (qaFollowupInput?.value || "").trim();
+      if (!q) {
+        qaFollowupInput?.focus();
+        return;
+      }
+      handoffToAssistant(q);
+    });
+  }
+
   if (qaCloseBtn && qaCard) {
     qaCloseBtn.addEventListener("click", () => {
       if (aiState.abortCtrl) aiState.abortCtrl.abort();
@@ -1185,6 +1389,8 @@
       showAiStatus("");
       const base_url = (document.getElementById("tailor-ai-url").value || "").trim();
       const model = (document.getElementById("tailor-ai-model").value || "").trim();
+      const assistant_model = (document.getElementById("tailor-ai-assistant-model")?.value || "").trim();
+      const assistant_models = parseModelsList(document.getElementById("tailor-ai-assistant-models")?.value || "");
       const api_key = (document.getElementById("tailor-ai-key").value || "").trim();
       const auto_question = Boolean(document.getElementById("tailor-ai-auto-q")?.checked);
       const max_results = Number(document.getElementById("tailor-ai-max-results")?.value) || 8;
@@ -1197,6 +1403,8 @@
           base_url,
           api_key: api_key || aiState.browserCfg?.api_key || "",
           model,
+          assistant_model,
+          assistant_models,
           auto_question,
           max_results,
           test_token: nextToken,
@@ -1205,6 +1413,8 @@
         aiState.browserCfg = nextBrowser;
         aiState.base_url = base_url;
         aiState.model = model;
+        aiState.assistant_model = assistant_model || model;
+        aiState.assistant_models = assistant_models;
         aiState.has_api_key = Boolean(nextBrowser.api_key);
         aiState.api_key_hint = nextBrowser.api_key ? "saved in browser" : "";
         aiState.auto_question = auto_question;
@@ -1227,7 +1437,16 @@
           "Content-Type": "application/json",
           "X-Tailor-AI": "1",
         },
-        body: JSON.stringify({ base_url, model, api_key, auto_question, max_results, test_token }),
+        body: JSON.stringify({
+          base_url,
+          model,
+          assistant_model,
+          assistant_models,
+          api_key,
+          auto_question,
+          max_results,
+          test_token,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -1240,6 +1459,8 @@
       }
       aiState.base_url = data.base_url || "";
       aiState.model = data.model || "";
+      aiState.assistant_model = data.assistant_model || data.model || "";
+      aiState.assistant_models = parseModelsList(data.assistant_models || []);
       aiState.has_api_key = Boolean(data.has_api_key);
       aiState.api_key_hint = data.api_key_hint || "";
       aiState.auto_question = data.auto_question !== false;
@@ -1325,9 +1546,78 @@
       }
       await fetchAiConfig();
       populateAiModal();
-      showAiStatus("Cleared Quick Answer endpoint settings.");
+      showAiStatus("Cleared AI endpoint settings.");
     });
   }
+
+  const aiFetchModelsBtn = document.getElementById("tailor-ai-fetch-models-btn");
+  if (aiFetchModelsBtn) {
+    aiFetchModelsBtn.addEventListener("click", async () => {
+      const base_url = (document.getElementById("tailor-ai-url")?.value || "").trim();
+      const typedKey = (document.getElementById("tailor-ai-key")?.value || "").trim();
+      if (!base_url) {
+        showAiStatus("Enter Endpoint Base URL first to fetch models.", "error");
+        return;
+      }
+      aiFetchModelsBtn.disabled = true;
+      showAiStatus("Fetching /models from endpoint…");
+      try {
+        const res = await fetch("/tailor/ai/models", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Tailor-AI": "1",
+          },
+          body: JSON.stringify({
+            client_config: {
+              base_url,
+              api_key: typedKey || (aiState.scope === "browser" ? aiState.browserCfg?.api_key || "" : ""),
+            },
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        const remote = parseModelsList(data.remote_models || data.models || []);
+        if (!remote.length) {
+          showAiStatus(data.error || "Endpoint did not return a /models list — type model IDs manually.", "error");
+          return;
+        }
+        const dl = document.getElementById("tailor-ai-models-datalist");
+        if (dl) {
+          dl.innerHTML = remote.map((m) => `<option value="${escapeHtml(m)}"></option>`).join("");
+        }
+        const listInp = document.getElementById("tailor-ai-assistant-models");
+        if (listInp && !listInp.value.trim()) {
+          listInp.value = remote.slice(0, 10).join(", ");
+        }
+        showAiStatus(`✓ Loaded ${remote.length} model${remote.length === 1 ? "" : "s"} from endpoint`, "ok");
+      } catch (err) {
+        showAiStatus(`Could not fetch /models: ${err?.message || err}`, "error");
+      } finally {
+        aiFetchModelsBtn.disabled = false;
+      }
+    });
+  }
+
+  window.TailorAI = {
+    getState: () => aiState,
+    getClientOverride: buildClientOverridePayload,
+    openSettings: () => openAiModal(false),
+    refreshConfig: fetchAiConfig,
+    parseModelsList,
+    updateBrowserAssistantPrefs: (assistant_model, assistant_models) => {
+      if (aiState.scope === "browser" && aiState.browserCfg) {
+        aiState.browserCfg = {
+          ...aiState.browserCfg,
+          assistant_model: assistant_model || aiState.browserCfg.assistant_model || aiState.browserCfg.model,
+          assistant_models: parseModelsList(assistant_models || aiState.browserCfg.assistant_models || []),
+        };
+        saveBrowserAiCfg(aiState.browserCfg);
+      }
+      if (assistant_model !== undefined) aiState.assistant_model = assistant_model || aiState.model;
+      if (assistant_models !== undefined) aiState.assistant_models = parseModelsList(assistant_models);
+      updateAiMetaBadges();
+    },
+  };
 
   /* Inject handy "Configure Endpoint" button inside Preferences -> Tailor Quick Answer (AI) card */
   if (document.body.classList.contains("preferences_endpoint") && aiModal) {
