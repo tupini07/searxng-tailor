@@ -13,10 +13,11 @@
 {% include '__TAILOR_THEME__/search.html' %}
 
 {% set is_videos_tab = (selected_categories and selected_categories|count == 1 and 'videos' in selected_categories) %}
+{% set display_results = results | tailor_prepare_results(is_videos_tab, selected_categories) %}
 {% if is_videos_tab %}
   {% set only_template = 'only_template_videos' %}
-{% elif results and results|map(attribute='template')|unique|list|count == 1 and results[0]['template'] != 'videos.html' %}
-  {% set only_template = 'only_template_' + results[0]['template']|default('default')|replace('.html', '') %}
+{% elif display_results and display_results|map(attribute='template')|unique|list|count == 1 and display_results[0]['template'] != 'videos.html' %}
+  {% set only_template = 'only_template_' + display_results[0]['template']|default('default')|replace('.html', '') %}
 {% else %}
   {% set only_template = '' %}
 {% endif %}
@@ -72,16 +73,16 @@
     </section>
     {% endif %}
     {% if only_template == 'only_template_videos' %}
-      {% if results %}
+      {% if display_results %}
       <div class="tailor-videos-grid">
-        {% for result in results %}
+        {% for result in display_results %}
           {% set index = loop.index %}
           {% include get_result_template('__TAILOR_THEME__', 'videos.html') %}
         {% endfor %}
       </div>
       {% endif %}
     {% else %}
-      {% for result in results %}
+      {% for result in display_results %}
         {% if result.open_group and not only_template %}
           <div class="template_group_{{ result['template']|replace('.html', '') }}">
           {% if result['template'] == 'videos.html' %}

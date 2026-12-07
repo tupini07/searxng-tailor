@@ -9,12 +9,14 @@ templates, and serves Tailor's CSS palettes and client script directly.
 import datetime
 import fcntl
 import hashlib
+import html
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import typing as t
+from urllib.parse import parse_qs, urlparse
 
 import flask
 from flask_babel import gettext
@@ -316,6 +318,229 @@ def _format_tailor_video_title(title_html: t.Any, host: t.Any = "") -> Markup:
         if re.sub(r"<[^>]+>", "", cand).strip():
             cleaned = cand
     return Markup(cleaned)
+
+
+_YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_VIMEO_PATH_RE = re.compile(r"^/(\d{6,12})(?:/[0-9a-fA-F]+)?/?$")
+_TWITCH_VOD_RE = re.compile(r"^/videos/(\d+)/?$")
+_DM_ID_RE = re.compile(r"^[A-Za-z0-9]+$")
+_SNIPPET_ABS_DATE_RE = re.compile(
+    r"^\s*([A-Z][a-z]{2,8}\s+\d{1,2},\s+\d{4})\s*(?:\.\.\.|…|[-–—·])",
+)
+_SNIPPET_REL_DATE_RE = re.compile(
+    r"^\s*(\d+\s+(?:sec(?:ond)?|min(?:ute)?|hr|hour|day|wk|week|mo|month|yr|year)s?\s+ago)\s*(?:\.\.\.|…|[-–—·])",
+    re.IGNORECASE,
+)
+
+
+def _extract_watchable_video_info(url: str) -> dict[str, str] | None:
+    if not url:
+        return None
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return None
+    host = (parsed.netloc or "").strip().lower()
+    if host.startswith("www."):
+        host = host[4:]
+    path = parsed.path or ""
+
+    if host in ("youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"):
+        vid = ""
+        if host == "youtu.be":
+            vid = path.strip("/").split("/")[0]
+        elif path == "/watch":
+            vid = (parse_qs(parsed.query).get("v") or [""])[0]
+        elif path.startswith("/shorts/"):
+            vid = path.split("/shorts/", 1)[1].split("/")[0]
+        elif path.startswith("/live/"):
+            vid = path.split("/live/", 1)[1].split("/")[0]
+        if _YT_ID_RE.fullmatch(vid):
+            return {
+                "key": f"yt:{vid}",
+                "thumbnail": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
+                "iframe_src": f"https://www.youtube-nocookie.com/embed/{vid}",
+                "upgrade_thumb": "1",
+            }
+        return None
+
+    if host == "vimeo.com":
+        m = _VIMEO_PATH_RE.fullmatch(path)
+        if m:
+            vid = m.group(1)
+            return {
+                "key": f"vimeo:{vid}",
+                "thumbnail": "",
+                "iframe_src": f"https://player.vimeo.com/video/{vid}",
+                "upgrade_thumb": "",
+            }
+        return None
+
+    if host == "dailymotion.com" and path.startswith("/video/"):
+        vid = path.split("/video/", 1)[1].split("/")[0].split("_")[0]
+        if _DM_ID_RE.fullmatch(vid):
+            return {
+                "key": f"dm:{vid}",
+                "thumbnail": f"https://www.dailymotion.com/thumbnail/video/{vid}",
+                "iframe_src": f"https://www.dailymotion.com/embed/video/{vid}",
+                "upgrade_thumb": "",
+            }
+        return None
+
+    if host in ("twitch.tv", "m.twitch.tv"):
+        m = _TWITCH_VOD_RE.fullmatch(path)
+        if m:
+            return {
+                "key": f"twitch:{m.group(1)}",
+                "thumbnail": "",
+                "iframe_src": "",
+                "upgrade_thumb": "",
+            }
+        return None
+
+    return None
+
+
+def _extract_leading_snippet_date(content: t.Any) -> datetime.datetime | str | None:
+    if not content:
+        return None
+    plain = html.unescape(re.sub(r"<[^>]+>", "", str(content))).replace("\xa0", " ").strip()
+    if not plain:
+        return None
+    head = plain[:80]
+    m_abs = _SNIPPET_ABS_DATE_RE.match(head)
+    if m_abs:
+        raw_d = re.sub(r"\s+", " ", m_abs.group(1).strip())
+        for fmt in ("%b %d, %Y", "%B %d, %Y"):
+            try:
+                dt = datetime.datetime.strptime(raw_d, fmt)
+                return dt.replace(tzinfo=datetime.timezone.utc)
+            except ValueError:
+                continue
+    m_rel = _SNIPPET_REL_DATE_RE.match(head)
+    if m_rel:
+        return m_rel.group(1).strip()
+    return None
+
+
+def _set_result_field(r: t.Any, key: str, value: t.Any) -> None:
+    try:
+        r[key] = value
+    except Exception:
+        try:
+            setattr(r, key, value)
+        except Exception:
+            pass
+
+
+def _get_result_field(r: t.Any, key: str, default: t.Any = None) -> t.Any:
+    try:
+        val = getattr(r, key)
+        return default if val is None else val
+    except Exception:
+        if isinstance(r, dict):
+            return r.get(key, default)
+        return default
+
+
+def _enrich_video_result(r: t.Any, info: dict[str, str] | None = None) -> None:
+    url = str(_get_result_field(r, "url", "") or "")
+    vinfo = info if info is not None else _extract_watchable_video_info(url)
+    if vinfo:
+        if vinfo["iframe_src"] and not _get_result_field(r, "iframe_src", ""):
+            _set_result_field(r, "iframe_src", vinfo["iframe_src"])
+        cur_thumb = str(_get_result_field(r, "thumbnail", "") or "")
+        if vinfo["thumbnail"] and (not cur_thumb or (vinfo["upgrade_thumb"] and "ytimg.com" not in cur_thumb)):
+            _set_result_field(r, "thumbnail", vinfo["thumbnail"])
+
+    if not _get_result_field(r, "publishedDate", None):
+        inferred = _extract_leading_snippet_date(_get_result_field(r, "content", ""))
+        if inferred is not None:
+            _set_result_field(r, "publishedDate", inferred)
+            if isinstance(inferred, datetime.datetime) and not _get_result_field(r, "pubdate", ""):
+                _set_result_field(r, "pubdate", inferred.strftime("%Y-%m-%d %H:%M:%S"))
+
+
+def _recompute_template_groups(items: list[t.Any]) -> None:
+    cur_tpl = None
+    prev = None
+    for item in items:
+        _set_result_field(item, "open_group", False)
+        _set_result_field(item, "close_group", False)
+        tpl = _get_result_field(item, "template", "default.html") or "default.html"
+        if cur_tpl != tpl:
+            _set_result_field(item, "open_group", True)
+            if prev is not None:
+                _set_result_field(prev, "close_group", True)
+        cur_tpl = tpl
+        prev = item
+    if prev is not None:
+        _set_result_field(prev, "close_group", True)
+
+
+def _prepare_tailor_results(
+    results: t.Sequence[t.Any] | None,
+    is_videos_tab: bool = False,
+    selected_categories: t.Sequence[str] = (),
+) -> list[t.Any]:
+    items = list(results or [])
+    if not items:
+        return items
+
+    if is_videos_tab:
+        for r in items:
+            _enrich_video_result(r)
+        return items
+
+    cats = list(selected_categories or [])
+    if cats and "general" not in cats:
+        return items
+
+    vid_indices: list[int] = []
+    vid_infos: dict[int, dict[str, str] | None] = {}
+    has_explicit_video = False
+
+    for idx, r in enumerate(items):
+        tpl = str(_get_result_field(r, "template", "default.html") or "default.html")
+        if tpl == "videos.html":
+            has_explicit_video = True
+            vid_indices.append(idx)
+            vid_infos[idx] = _extract_watchable_video_info(str(_get_result_field(r, "url", "") or ""))
+        elif tpl in ("default.html", ""):
+            info = _extract_watchable_video_info(str(_get_result_field(r, "url", "") or ""))
+            if info is not None:
+                vid_indices.append(idx)
+                vid_infos[idx] = info
+
+    if not vid_indices:
+        return items
+
+    first_vid_idx = vid_indices[0]
+    if len(vid_indices) < 2 and not has_explicit_video and first_vid_idx >= 5:
+        return items
+
+    vid_idx_set = set(vid_indices)
+    seen_keys: set[str] = set()
+    shelf_items: list[t.Any] = []
+    for idx in vid_indices:
+        r = items[idx]
+        info = vid_infos.get(idx)
+        dedup_key = (info or {}).get("key") or str(_get_result_field(r, "url", "") or "")
+        if dedup_key and dedup_key in seen_keys:
+            continue
+        if dedup_key:
+            seen_keys.add(dedup_key)
+        _set_result_field(r, "template", "videos.html")
+        _enrich_video_result(r, info)
+        shelf_items.append(r)
+        if len(shelf_items) >= 8:
+            break
+
+    non_vid_before = [items[i] for i in range(first_vid_idx) if i not in vid_idx_set]
+    non_vid_after = [items[i] for i in range(first_vid_idx, len(items)) if i not in vid_idx_set]
+    reordered = non_vid_before + shelf_items + non_vid_after
+    _recompute_template_groups(reordered)
+    return reordered
 
 
 def _discover_palettes() -> dict[str, bytes]:
@@ -715,6 +940,7 @@ class SXNGPlugin(Plugin):
             app.jinja_env.filters["tailor_views"] = _format_tailor_views
             app.jinja_env.filters["tailor_video_provider"] = _format_tailor_video_provider
             app.jinja_env.filters["tailor_video_title"] = _format_tailor_video_title
+            app.jinja_env.filters["tailor_prepare_results"] = _prepare_tailor_results
 
             simple_img_dir = os.path.join(app.root_path, webapp.settings["ui"]["static_path"], "themes", "simple", "img")
 
