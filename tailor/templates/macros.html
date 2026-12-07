@@ -29,13 +29,17 @@
 {%- set raw_netloc = (result.parsed_url.netloc or '') | lower -%}
 {%- set clean_host = raw_netloc[4:] if raw_netloc.startswith('www.') else raw_netloc -%}
 {%- set raw_path = (result.parsed_url.path or '').strip('/') -%}
-<article class="result {% if result['template'] %}result-{{ result.template|replace('.html', '') }}{% else %}result-default{% endif %} {% if result['category'] %}category-{{ result['category'] }}{% endif %}" data-domain="{{ clean_host|e }}">
+{%- set primary_eng = result.engine | default('') -%}
+{%- set extra_engs = (result.engines | default([])) | reject('equalto', primary_eng) | sort | list -%}
+{%- set ordered_engs = ([primary_eng] + extra_engs) if primary_eng else extra_engs -%}
+{%- set engines_csv = ordered_engs | join(',') -%}
+<article class="result {% if result['template'] %}result-{{ result.template|replace('.html', '') }}{% else %}result-default{% endif %} {% if result['category'] %}category-{{ result['category'] }}{% endif %}" data-domain="{{ clean_host|e }}" data-engines="{{ engines_csv|e }}">
   {%- if thumbnail %}{{ result_thumbnail(result, image_proxify) }}{% endif -%}
   <div class="result_inner">
     <div class="tailor-title-row">
       <h3>{{ result_link(result.url, result.title|safe) }}</h3>
       {%- if clean_host and (tailor_has_domains | default(true)) -%}
-      <button type="button" class="tailor-domain-btn" data-domain="{{ clean_host|e }}" title="Rank or block {{ clean_host|e }}" aria-label="Domain options for {{ clean_host|e }}">
+      <button type="button" class="tailor-domain-btn" data-domain="{{ clean_host|e }}" data-engines="{{ engines_csv|e }}" title="Result info &amp; domain options ({{ clean_host|e }})" aria-label="Result info and domain options for {{ clean_host|e }}">
         <svg class="tailor-icon-sliders" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
           <line x1="3" y1="5.5" x2="17" y2="5.5"/><circle cx="7.5" cy="5.5" r="1.8" fill="var(--tailor-bg, #19191b)"/>
           <line x1="3" y1="10" x2="17" y2="10"/><circle cx="13" cy="10" r="1.8" fill="var(--tailor-bg, #19191b)"/>

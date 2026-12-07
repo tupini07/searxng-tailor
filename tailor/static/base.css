@@ -1573,7 +1573,8 @@ body.preferences_endpoint div.selectable_url pre {
 .tailor-popover {
   position: absolute;
   z-index: 2000;
-  width: 224px;
+  width: 236px;
+  box-sizing: border-box;
   background: var(--tailor-bg-elev);
   border: 1px solid var(--tailor-input-border);
   border-radius: 10px;
@@ -1584,16 +1585,42 @@ body.preferences_endpoint div.selectable_url pre {
 .tailor-popover[hidden] {
   display: none !important;
 }
+.tailor-popover-head {
+  padding: 6px 10px 8px 10px;
+  border-bottom: 1px solid var(--tailor-subtle-border);
+  margin-bottom: 4px;
+}
 .tailor-popover-domain {
-  padding: 6px 10px 7px 10px;
   font-weight: 600;
   font-size: 0.8rem;
   color: var(--tailor-host);
-  border-bottom: 1px solid var(--tailor-subtle-border);
-  margin-bottom: 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.tailor-popover-engines {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+}
+.tailor-popover-engines-label {
+  font-size: 0.7rem;
+  color: var(--tailor-crumb);
+  margin-right: 1px;
+}
+.tailor-popover-engine-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.69rem;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--tailor-tab);
+  background: var(--tailor-date-bg);
+  border: 1px solid var(--tailor-subtle-border);
 }
 .tailor-popover-item {
   width: 100%;

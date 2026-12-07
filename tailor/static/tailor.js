@@ -116,6 +116,31 @@
     }
   };
 
+  const getResultEngines = (btnEl) => {
+    const rawAttr =
+      btnEl.getAttribute("data-engines") ||
+      btnEl.closest("article.result")?.getAttribute("data-engines") ||
+      "";
+    const seen = new Set();
+    const out = [];
+    const pushName = (val) => {
+      const clean = String(val || "").trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      out.push(clean);
+    };
+    if (rawAttr) {
+      rawAttr.split(",").forEach(pushName);
+    }
+    if (!out.length) {
+      const art = btnEl.closest("article.result");
+      if (art) {
+        art.querySelectorAll(".engines > span").forEach((sp) => pushName(sp.textContent));
+      }
+    }
+    return out;
+  };
+
   const openPopover = (btn) => {
     if (!popover) return;
     const host = normHost(btn.getAttribute("data-domain"));
@@ -128,6 +153,7 @@
     activeBtn = btn;
     btn.classList.add("is-open");
     const cur = getStatus(host);
+    const engines = getResultEngines(btn);
     const items = [
       { action: "boost", label: "▲ Raise domain" },
       { action: "normal", label: "● Normal" },
@@ -135,10 +161,29 @@
       { action: "block", label: "⊘ Block domain" },
     ];
     popover.innerHTML = "";
+    const headWrap = document.createElement("div");
+    headWrap.className = "tailor-popover-head";
     const head = document.createElement("div");
     head.className = "tailor-popover-domain";
     head.textContent = host;
-    popover.appendChild(head);
+    headWrap.appendChild(head);
+    if (engines.length) {
+      const engRow = document.createElement("div");
+      engRow.className = "tailor-popover-engines";
+      engRow.setAttribute("aria-label", "Source engines");
+      const via = document.createElement("span");
+      via.className = "tailor-popover-engines-label";
+      via.textContent = "via";
+      engRow.appendChild(via);
+      engines.forEach((eng) => {
+        const pill = document.createElement("span");
+        pill.className = "tailor-popover-engine-pill";
+        pill.textContent = eng;
+        engRow.appendChild(pill);
+      });
+      headWrap.appendChild(engRow);
+    }
+    popover.appendChild(headWrap);
 
     items.forEach((it) => {
       const b = document.createElement("button");
@@ -187,8 +232,10 @@
 
     popover.hidden = false;
     const rect = btn.getBoundingClientRect();
-    const popW = 224;
+    const popW = popover.offsetWidth || 236;
+    const maxLeft = window.scrollX + document.documentElement.clientWidth - popW - 10;
     let left = rect.right + window.scrollX - popW;
+    if (left > maxLeft) left = maxLeft;
     if (left < 10) left = 10;
     popover.style.left = `${left}px`;
     popover.style.top = `${rect.bottom + window.scrollY + 6}px`;
