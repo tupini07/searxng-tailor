@@ -1223,7 +1223,7 @@ class SXNGPlugin(Plugin):
                     if data is not None and mime is not None:
                         etag = hashlib.sha256(data).hexdigest()[:16]
                         cache_hdr = f"private, max-age={hit_max_age}, immutable"
-                        if flask.request.if_none_match and etag in flask.request.if_none_match:
+                        if flask.request.if_none_match.contains_weak(etag):
                             r304 = flask.Response(status=304)
                             r304.set_etag(etag)
                             r304.headers["Cache-Control"] = cache_hdr
@@ -1236,7 +1236,7 @@ class SXNGPlugin(Plugin):
                     theme = str(sxng_request.preferences.get_value("theme") or "")
                     miss_hdr = f"private, max-age={miss_max_age}, immutable"
                     if theme in theme_set and empty_fav_bytes:
-                        if flask.request.if_none_match and empty_fav_etag in flask.request.if_none_match:
+                        if flask.request.if_none_match.contains_weak(empty_fav_etag):
                             r304 = flask.Response(status=304)
                             r304.set_etag(empty_fav_etag)
                             r304.headers["Cache-Control"] = miss_hdr
