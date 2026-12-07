@@ -270,7 +270,7 @@ body.tailor-body #search_view:focus-within {
   bottom: auto !important;
   height: auto !important;
   background: transparent !important;
-  z-index: 90 !important;
+  z-index: 1200 !important;
   display: block !important;
   padding: 0 !important;
   margin: 0 !important;
@@ -678,6 +678,7 @@ body.results_endpoint .search_filters select {
   font-size: 0.8rem !important;
   height: 28px !important;
   max-width: 155px !important;
+  z-index: auto !important;
   cursor: pointer;
   flex-shrink: 0;
 }
