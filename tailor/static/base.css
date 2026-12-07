@@ -451,6 +451,34 @@ body.tailor-body .search_box .autocomplete ul li.active {
   background: rgba(255, 255, 255, 0.08) !important;
 }
 
+/* Search-in-progress spinner inside #send_search (home & results pages) */
+body.tailor-body form#search.is-searching .search_box,
+body.tailor-body form#search.is-searching #search_view:focus-within .search_box {
+  border-color: var(--tailor-input-focus) !important;
+  border-radius: 24px !important;
+}
+body.tailor-body form#search.is-searching .search_box .autocomplete {
+  display: none !important;
+}
+body.tailor-body form#search.is-searching .search_box #send_search {
+  pointer-events: none;
+  cursor: progress;
+}
+body.tailor-body form#search.is-searching .search_box #send_search > span {
+  display: none !important;
+}
+body.tailor-body form#search.is-searching .search_box #send_search::after {
+  content: "";
+  display: block;
+  box-sizing: border-box;
+  width: 17px;
+  height: 17px;
+  border: 2px solid var(--tailor-input-border);
+  border-top-color: var(--tailor-accent);
+  border-radius: 50%;
+  animation: tailor-spin 0.7s linear infinite;
+}
+
 /* Results Top Header & Category Tab Bar */
 body.results_endpoint #links_on_top {
   display: none !important;

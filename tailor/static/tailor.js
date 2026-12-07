@@ -509,8 +509,58 @@
 
 
   /* Tailor Autocomplete Enhancer (search icon + tap-to-complete arrow without altering li.textContent) */
+  const searchForm = document.getElementById("search");
   const acList = document.querySelector(".autocomplete ul");
   const qInput = document.getElementById("q");
+
+  if (searchForm) {
+    let searchPendingTimer = null;
+
+    const clearSearchPending = () => {
+      if (searchPendingTimer) {
+        clearTimeout(searchPendingTimer);
+        searchPendingTimer = null;
+      }
+      searchForm.classList.remove("is-searching");
+      searchForm.removeAttribute("aria-busy");
+    };
+
+    const markSearchPending = () => {
+      if (searchForm.target && searchForm.target !== "_self") return;
+      searchForm.querySelectorAll(".autocomplete.open").forEach((el) => el.classList.remove("open"));
+      searchForm.classList.add("is-searching");
+      searchForm.setAttribute("aria-busy", "true");
+      if (searchPendingTimer) clearTimeout(searchPendingTimer);
+      searchPendingTimer = setTimeout(clearSearchPending, 20000);
+    };
+
+    const origSearchSubmit = HTMLFormElement.prototype.submit;
+    searchForm.submit = function () {
+      markSearchPending();
+      return origSearchSubmit.call(this);
+    };
+
+    window.addEventListener("submit", (e) => {
+      const form = e.target;
+      if (!(form instanceof HTMLFormElement) || e.defaultPrevented) return;
+      if (form.target && form.target !== "_self") return;
+      if (form === searchForm || (form.getAttribute("action") || "").endsWith("/search")) {
+        markSearchPending();
+      }
+    });
+
+    if (qInput) {
+      qInput.addEventListener("input", () => {
+        if (searchForm.classList.contains("is-searching")) {
+          clearSearchPending();
+        }
+      });
+    }
+
+    window.addEventListener("pageshow", () => {
+      clearSearchPending();
+    });
+  }
   if (acList && qInput) {
     const decorateAutocomplete = () => {
       acList.querySelectorAll("li:not(.no-item-found):not([data-tailor-ac])").forEach((li) => {
