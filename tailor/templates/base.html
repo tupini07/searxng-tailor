@@ -178,6 +178,38 @@
           <button type="button" id="tailor-logout-btn" class="tailor-ghost-btn">Sign out</button>
         </div>
 
+        <div id="tailor-search-stats" class="tailor-stats-card">
+          <div class="tailor-stats-metrics">
+            <div class="tailor-stat-item">
+              <span id="tailor-stat-today" class="tailor-stat-val is-accent">0</span>
+              <span class="tailor-stat-lbl">Today</span>
+            </div>
+            <div class="tailor-stat-item">
+              <span id="tailor-stat-30d" class="tailor-stat-val">0</span>
+              <span class="tailor-stat-lbl">Last 30d</span>
+            </div>
+            <div class="tailor-stat-item">
+              <span id="tailor-stat-avg" class="tailor-stat-val">0</span>
+              <span class="tailor-stat-lbl">Daily avg</span>
+            </div>
+            <div class="tailor-stat-item">
+              <span id="tailor-stat-total" class="tailor-stat-val">0</span>
+              <span class="tailor-stat-lbl">All time</span>
+            </div>
+          </div>
+          <div class="tailor-stats-chart-head">
+            <span class="tailor-stats-chart-title">Searches · last 30 days</span>
+            <span id="tailor-stats-hover-readout" class="tailor-stats-readout"></span>
+          </div>
+          <div id="tailor-stats-bars" class="tailor-stats-bars" role="img" aria-label="Daily searches over the last 30 days"></div>
+          <div class="tailor-stats-axis">
+            <span id="tailor-stats-axis-start"></span>
+            <span id="tailor-stats-axis-mid"></span>
+            <span id="tailor-stats-axis-end">Today</span>
+          </div>
+          <div class="tailor-stats-foot">Daily counts only — search queries are never stored.</div>
+        </div>
+
         <div class="tailor-sync-cards">
           <a href="{{ url_for('preferences') }}" class="tailor-sync-card">
             <span class="tailor-sync-card-title">⚙ Preferences</span>

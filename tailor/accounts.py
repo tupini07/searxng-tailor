@@ -2,6 +2,7 @@
 """Multi-device accounts & live sync plugin for SearXNG (preferences, domain rules, custom !bangs)."""
 
 import contextlib
+from datetime import datetime, timedelta, timezone
 import hashlib
 from http.cookies import SimpleCookie
 import json
@@ -13,6 +14,7 @@ import threading
 import time
 import typing as t
 from urllib.parse import quote_plus, urlparse
+from zoneinfo import ZoneInfo
 
 import flask
 from flask_babel import gettext
@@ -137,6 +139,12 @@ def _ensure_db() -> None:
                 );
                 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
                 CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
+                CREATE TABLE IF NOT EXISTS user_search_hourly (
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    hour_ts INTEGER NOT NULL,
+                    count INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (user_id, hour_ts)
+                );
                 """
             )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
@@ -338,6 +346,99 @@ def save_user_domains(user_id: int, rules: dict[str, set[str]]) -> dict[str, lis
     return payload
 
 
+def record_user_search(user_id: int, ts: int | None = None) -> None:
+    """Increment privacy-preserving hourly search counter (never stores query text)."""
+    now_ts = int(time.time()) if ts is None else int(ts)
+    hour_ts = (now_ts // 3600) * 3600
+    _ensure_db()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO user_search_hourly (user_id, hour_ts, count)
+            VALUES (?, ?, 1)
+            ON CONFLICT(user_id, hour_ts) DO UPDATE SET count = count + 1
+            """,
+            (user_id, hour_ts),
+        )
+
+
+def _resolve_user_tz(tz_name: str = "", tz_offset_min: int | None = None) -> timezone | ZoneInfo:
+    clean_tz = (tz_name or "").strip()
+    if clean_tz and len(clean_tz) <= 64:
+        with contextlib.suppress(Exception):
+            return ZoneInfo(clean_tz)
+    if tz_offset_min is not None and -840 <= tz_offset_min <= 840:
+        return timezone(timedelta(minutes=-tz_offset_min))
+    return timezone.utc
+
+
+def get_user_search_stats(
+    user_id: int,
+    tz_name: str = "",
+    tz_offset_min: int | None = None,
+    days: int = 30,
+) -> dict[str, t.Any]:
+    days = max(7, min(90, int(days or 30)))
+    user_tz = _resolve_user_tz(tz_name, tz_offset_min)
+    now_utc = datetime.now(timezone.utc)
+    today_local = now_utc.astimezone(user_tz).date()
+    start_local = today_local - timedelta(days=days - 1)
+    cutoff_ts = int(now_utc.timestamp()) - (days + 2) * 86400
+
+    _ensure_db()
+    with _connect() as conn:
+        agg = conn.execute(
+            "SELECT COALESCE(SUM(count), 0) AS total, MIN(hour_ts) AS first_ts FROM user_search_hourly WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        rows = conn.execute(
+            "SELECT hour_ts, count FROM user_search_hourly WHERE user_id = ? AND hour_ts >= ?",
+            (user_id, cutoff_ts),
+        ).fetchall()
+
+    all_time = int(agg["total"] or 0) if agg else 0
+    first_ts = agg["first_ts"] if agg else None
+
+    by_day: dict[str, int] = {}
+    for r in rows:
+        d_local = datetime.fromtimestamp(int(r["hour_ts"]), tz=timezone.utc).astimezone(user_tz).date()
+        if start_local <= d_local <= today_local:
+            key = d_local.isoformat()
+            by_day[key] = by_day.get(key, 0) + int(r["count"])
+
+    series: list[dict[str, t.Any]] = []
+    for i in range(days):
+        d = start_local + timedelta(days=i)
+        key = d.isoformat()
+        series.append({"date": key, "count": by_day.get(key, 0)})
+
+    today_count = by_day.get(today_local.isoformat(), 0)
+    window_total = sum(item["count"] for item in series)
+
+    if first_ts is not None:
+        first_local = datetime.fromtimestamp(int(first_ts), tz=timezone.utc).astimezone(user_tz).date()
+        tracked_days = max(1, min(days, (today_local - first_local).days + 1))
+    else:
+        tracked_days = 1
+
+    daily_avg = round(window_total / tracked_days, 1) if window_total > 0 else 0.0
+    peak_item = (
+        max(series, key=lambda x: (x["count"], x["date"]))
+        if series
+        else {"date": today_local.isoformat(), "count": 0}
+    )
+
+    return {
+        "today": today_count,
+        "last_30d": window_total,
+        "all_time": all_time,
+        "daily_avg": daily_avg,
+        "tracked_days": tracked_days,
+        "peak_day": peak_item,
+        "days": series,
+    }
+
+
 def _set_session_cookie(resp: flask.Response, token: str) -> None:
     resp.set_cookie(
         SESSION_COOKIE,
@@ -501,6 +602,28 @@ class SXNGPlugin(Plugin):
             ep = flask.request.endpoint or ""
             req = t.cast("SXNG_Request", flask.request)
 
+            if ep == "search" and response.status_code < 400:
+                purpose = (
+                    flask.request.headers.get("Sec-Purpose")
+                    or flask.request.headers.get("Purpose")
+                    or flask.request.headers.get("X-Moz")
+                    or ""
+                ).lower()
+                if "prefetch" not in purpose and "preview" not in purpose:
+                    q_val = (
+                        (req.form.get("q") if hasattr(req, "form") else "")
+                        or flask.request.args.get("q")
+                        or ""
+                    ).strip()
+                    fmt_val = (
+                        (req.form.get("format") if hasattr(req, "form") else "")
+                        or flask.request.args.get("format")
+                        or "html"
+                    ).strip().lower()
+                    if q_val and fmt_val in ("", "html"):
+                        with contextlib.suppress(Exception):
+                            record_user_search(user["id"])
+
             if ep == "preferences" and not getattr(req, "errors", None):
                 saved_via_post = req.method == "POST"
                 saved_via_link = bool(req.args.get("preferences") or req.form.get("preferences")) and (
@@ -579,6 +702,12 @@ class SXNGPlugin(Plugin):
                 resp = flask.jsonify({"logged_in": False})
                 resp.headers["Cache-Control"] = "no-store"
                 return resp
+            tz_name = str(flask.request.args.get("tz") or "").strip()
+            tz_offset: int | None = None
+            raw_off = flask.request.args.get("tz_offset")
+            if raw_off is not None:
+                with contextlib.suppress(ValueError):
+                    tz_offset = int(raw_off)
             dom = user["domains"]
             resp = flask.jsonify(
                 {
@@ -592,6 +721,7 @@ class SXNGPlugin(Plugin):
                         "lowered": len(dom["lowered"]),
                         "blocked": len(dom["blocked"]),
                     },
+                    "search_stats": get_user_search_stats(user["id"], tz_name=tz_name, tz_offset_min=tz_offset),
                 }
             )
             resp.headers["Cache-Control"] = "no-store"

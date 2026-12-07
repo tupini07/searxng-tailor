@@ -311,9 +311,116 @@
     });
   };
 
+  const fmtStatDate = (isoDate) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || ""));
+    if (!m) return String(isoDate || "");
+    const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return dt.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  };
+
+  const renderSearchStats = (stats) => {
+    const wrap = document.getElementById("tailor-search-stats");
+    if (!wrap || !stats) return;
+    const todayEl = document.getElementById("tailor-stat-today");
+    const m30El = document.getElementById("tailor-stat-30d");
+    const avgEl = document.getElementById("tailor-stat-avg");
+    const totalEl = document.getElementById("tailor-stat-total");
+    const readoutEl = document.getElementById("tailor-stats-hover-readout");
+    const barsEl = document.getElementById("tailor-stats-bars");
+    const axStart = document.getElementById("tailor-stats-axis-start");
+    const axMid = document.getElementById("tailor-stats-axis-mid");
+
+    const fmtInt = (n) => Number(n || 0).toLocaleString();
+    if (todayEl) todayEl.textContent = fmtInt(stats.today);
+    if (m30El) m30El.textContent = fmtInt(stats.last_30d);
+    if (avgEl) {
+      const avg = Number(stats.daily_avg || 0);
+      avgEl.textContent = Number.isInteger(avg) ? fmtInt(avg) : avg.toFixed(1);
+    }
+    if (totalEl) totalEl.textContent = fmtInt(stats.all_time);
+
+    const days = Array.isArray(stats.days) ? stats.days : [];
+    if (!barsEl || !days.length) return;
+
+    const maxCount = Math.max(1, ...days.map((d) => Number(d.count) || 0));
+    const lastIdx = days.length - 1;
+    const midIdx = Math.floor(days.length / 2);
+
+    if (axStart) axStart.textContent = fmtStatDate(days[0].date);
+    if (axMid) axMid.textContent = fmtStatDate(days[midIdx].date);
+
+    const formatDayReadout = (idx, isDefault = false) => {
+      const item = days[idx];
+      if (!item) return "";
+      const c = Number(item.count) || 0;
+      const word = c === 1 ? "search" : "searches";
+      const label = idx === lastIdx ? "Today" : fmtStatDate(item.date);
+      if (isDefault && c === 0 && stats.peak_day && Number(stats.peak_day.count) > 0) {
+        const pc = Number(stats.peak_day.count);
+        return `Peak ${fmtStatDate(stats.peak_day.date)} · ${fmtInt(pc)}`;
+      }
+      return `${label} · ${fmtInt(c)} ${word}`;
+    };
+
+    barsEl.innerHTML = "";
+    const cols = [];
+    days.forEach((d, idx) => {
+      const c = Number(d.count) || 0;
+      const pct = c > 0 ? Math.max(10, Math.round((c / maxCount) * 100)) : 0;
+      const col = document.createElement("div");
+      col.className = "tailor-stat-col" + (idx === lastIdx ? " is-today" : "") + (c === 0 ? " is-zero" : "");
+      col.setAttribute("data-idx", String(idx));
+      col.title = `${fmtStatDate(d.date)}: ${fmtInt(c)} ${c === 1 ? "search" : "searches"}`;
+      const fill = document.createElement("span");
+      fill.className = "tailor-stat-bar";
+      if (c > 0) {
+        fill.style.height = `${pct}%`;
+      }
+      col.appendChild(fill);
+      barsEl.appendChild(col);
+      cols.push(col);
+    });
+
+    const setActiveCol = (activeIdx) => {
+      cols.forEach((col, i) => col.classList.toggle("is-active", i === activeIdx));
+      if (readoutEl) {
+        readoutEl.textContent =
+          activeIdx >= 0 && activeIdx < days.length
+            ? formatDayReadout(activeIdx, false)
+            : formatDayReadout(lastIdx, true);
+      }
+    };
+
+    setActiveCol(-1);
+
+    const idxFromClientX = (clientX) => {
+      const rect = barsEl.getBoundingClientRect();
+      if (!rect.width) return -1;
+      const rel = Math.max(0, Math.min(0.9999, (clientX - rect.left) / rect.width));
+      return Math.floor(rel * days.length);
+    };
+
+    barsEl.onpointermove = (ev) => {
+      setActiveCol(idxFromClientX(ev.clientX));
+    };
+    barsEl.onpointerdown = (ev) => {
+      setActiveCol(idxFromClientX(ev.clientX));
+    };
+    barsEl.onpointerleave = () => {
+      setActiveCol(-1);
+    };
+  };
+
   const fetchAccount = async () => {
     try {
-      const res = await fetch("/tailor/account", { headers: { Accept: "application/json" }, cache: "no-store" });
+      let tz = "";
+      try {
+        tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+      } catch (_) {}
+      const tzOffset = new Date().getTimezoneOffset();
+      const qs = new URLSearchParams({ tz_offset: String(tzOffset) });
+      if (tz) qs.set("tz", tz);
+      const res = await fetch(`/tailor/account?${qs.toString()}`, { headers: { Accept: "application/json" }, cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       if (data.logged_in) {
@@ -325,6 +432,7 @@
         const nm = document.getElementById("tailor-profile-name");
         if (av) av.textContent = (data.username[0] || "").toUpperCase();
         if (nm) nm.textContent = data.username;
+        renderSearchStats(data.search_stats);
         renderBangsList();
         updateDomainSummary();
       } else {
