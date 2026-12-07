@@ -296,7 +296,7 @@
         <div class="tailor-sync-cards">
           <a href="{{ url_for('preferences') }}" class="tailor-sync-card">
             <span class="tailor-sync-card-title">⚙ Preferences</span>
-            <span class="tailor-sync-card-meta">Theme, engines &amp; layout auto-save</span>
+            <span id="tailor-sync-pref-meta" class="tailor-sync-card-meta">{% if tailor_account and tailor_account.is_admin %}Personal settings &amp; shared engines{% else %}Theme, language &amp; layout auto-save{% endif %}</span>
           </a>
           {% if tailor_has_domains | default(true) %}
           <button type="button" class="tailor-sync-card" data-switch-to-domains="1">
@@ -343,7 +343,7 @@
         <div id="tailor-admin-section" class="tailor-admin-section"{% if not (tailor_account and tailor_account.is_admin) %} hidden{% endif %}>
           <div class="tailor-bangs-head tailor-admin-head">
             <h3>Users · Admin <span id="tailor-admin-count" class="tailor-admin-count"></span></h3>
-            <span class="tailor-bangs-hint">Create accounts, reset passwords, or remove users</span>
+            <a href="{{ url_for('preferences') }}#tab-engines" class="tailor-admin-engines-link">⚙ Shared Engines &amp; API Keys →</a>
           </div>
           <div id="tailor-admin-msg" class="tailor-pw-msg" hidden></div>
           <form id="tailor-admin-create-form" class="tailor-admin-create">

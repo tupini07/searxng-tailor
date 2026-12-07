@@ -1,0 +1,209 @@
+{%- set shared_cfg = tailor_shared_engines | default(none) -%}
+{%- set can_edit_engines = (shared_cfg is none) or shared_cfg.is_admin -%}
+
+{%- if shared_cfg is not none -%}
+  {%- set any_key_configured = shared_cfg.managed_keys | selectattr('configured') | list | length > 0 -%}
+  <div class="tailor-engines-banner{% if shared_cfg.is_admin %} is-admin{% else %} is-readonly{% endif %}">
+    {%- if shared_cfg.is_admin -%}
+      <input type="hidden" name="tailor_shared_rev" id="tailor-shared-rev" value="{{ shared_cfg.rev }}">
+      <input type="hidden" name="tailor_shared_dirty" id="tailor-shared-dirty" value="0">
+      <div class="tailor-engines-banner-top">
+        <div class="tailor-engines-banner-copy">
+          <div class="tailor-engines-banner-title">
+            <span class="tailor-engines-pill is-admin">Admin · Shared</span>
+            <span>Instance-wide engine configuration</span>
+          </div>
+          <p class="tailor-engines-banner-sub">
+            Engine toggles apply immediately to all users and admins when you click <strong>Save changes</strong>.
+            {%- if shared_cfg.updated_by %} Last updated by <strong>{{ shared_cfg.updated_by }}</strong>.{% endif -%}
+          </p>
+        </div>
+        <div class="tailor-engines-banner-actions">
+          <button type="button" class="tailor-eng-action-btn" id="tailor-toggle-engine-keys" aria-expanded="{{ 'true' if any_key_configured else 'false' }}">
+            🔑 API-Key Engines{% if any_key_configured %} ({{ shared_cfg.managed_keys | selectattr('configured') | list | length }}){% endif %}
+          </button>
+          <button type="button" class="tailor-eng-action-btn is-subtle" id="tailor-reset-shared-engines" title="Reset shared engine toggles to server settings.yml defaults">
+            Reset engines
+          </button>
+        </div>
+      </div>
+
+      <div id="tailor-engine-keys-panel" class="tailor-engine-keys-panel"{% if not any_key_configured %} hidden{% endif %}>
+        <div class="tailor-engine-keys-head">
+          <span>API-Key Search Engines</span>
+          <span class="tailor-engine-keys-hint">Keys stay strictly server-side in SQLite and activate the engine across all accounts without restarts.</span>
+        </div>
+        <div id="tailor-engine-keys-msg" class="tailor-pw-msg" hidden></div>
+        <div class="tailor-engine-keys-grid">
+          {%- for mk in shared_cfg.managed_keys -%}
+            <div class="tailor-engine-key-card{% if mk.configured %} is-configured{% endif %}" data-managed-engine="{{ mk.name }}">
+              <div class="tailor-engine-key-card-top">
+                <div class="tailor-engine-key-title-wrap">
+                  <strong class="tailor-engine-key-title">{{ mk.label }}</strong>
+                  <span class="bang">!{{ mk.shortcut }}</span>
+                  {%- if mk.configured -%}
+                    <span class="tailor-engine-key-status is-on">{% if mk.source == 'yaml' %}settings.yml{% else %}Active · {{ mk.masked_key }}{% endif %}</span>
+                  {%- else -%}
+                    <span class="tailor-engine-key-status">Not configured</span>
+                  {%- endif -%}
+                </div>
+                <a class="tailor-engine-key-docs" href="{{ mk.docs_url }}" target="_blank" rel="noopener noreferrer">API docs ↗</a>
+              </div>
+              <p class="tailor-engine-key-desc">{{ mk.description }}</p>
+              <div class="tailor-engine-key-controls">
+                <input
+                  type="password"
+                  class="tailor-eng-key-input"
+                  data-eng-key="{{ mk.name }}"
+                  placeholder="{{ 'New API key (' ~ mk.masked_key ~ ')' if mk.configured else 'Paste API key…' }}"
+                  autocomplete="off"
+                  spellcheck="false"
+                >
+                {%- if mk.supports_filter -%}
+                  <input
+                    type="text"
+                    class="tailor-eng-filter-input"
+                    data-eng-filter="{{ mk.name }}"
+                    value="{{ mk.filter_name }}"
+                    placeholder="Filter (optional)"
+                    autocomplete="off"
+                    spellcheck="false"
+                  >
+                {%- endif -%}
+                <button type="button" class="tailor-eng-save-key-btn" data-save-eng-key="{{ mk.name }}">
+                  {{ 'Update' if mk.configured else 'Save & Enable' }}
+                </button>
+                {%- if mk.configured and mk.source == 'admin' -%}
+                  <button type="button" class="tailor-eng-rm-key-btn" data-remove-eng-key="{{ mk.name }}">Remove</button>
+                {%- endif -%}
+              </div>
+            </div>
+          {%- endfor -%}
+        </div>
+      </div>
+    {%- else -%}
+      <div class="tailor-engines-banner-top">
+        <div class="tailor-engines-banner-copy">
+          <div class="tailor-engines-banner-title">
+            <span class="tailor-engines-pill">Shared</span>
+            <span>Managed by instance administrator</span>
+          </div>
+          <p class="tailor-engines-banner-sub">
+            Active search engines are curated centrally and shared across all accounts. You can still target individual engines in any search using their <code>!bang</code> shortcut.
+          </p>
+        </div>
+      </div>
+    {%- endif -%}
+  </div>
+{%- endif -%}
+
+{%- set ns = namespace(checked=true) -%}
+{%- for categ in categories_as_tabs + [DEFAULT_CATEGORY] -%}
+
+  {{- tab_header('enginetab', 'category_' + categ, _(categ), ns.checked ) -}}
+
+  {%- set ns.checked = false -%}
+  {%- if categ == DEFAULT_CATEGORY -%}
+    <p>
+      {{- _('This tab does not exist in the user interface, but you can search with these engines via !bangs.') -}}
+      {{- ' ' -}}<a href="{{ url_for('info', pagename='search-syntax') }}">&#9432;</a>
+    </p>
+  {%- endif -%}
+
+  {%- if can_edit_engines -%}
+    <div class="hide_if_nojs" id="toggle-all-engines-container">
+      <button type="button" class="button enable-all-engines">{{ _("Enable all") }}</button>
+      <button type="button" class="button disable-all-engines">{{ _("Disable all") }}</button>
+    </div>
+  {%- endif -%}
+
+  <div class="scrollx">{{- '' -}}
+    <table class="striped table_engines{% if not can_edit_engines %} is-readonly{% endif %}">{{- '' -}}
+
+      <tr>{{- '' -}}
+        <th class="checkbox-col">{{- _("Allow") if can_edit_engines else _("Status") -}}</th>{{- '' -}}
+        <th class="name">{{- _("Engine name") -}}</th>{{- '' -}}
+        <th class="shortcut">{{ _("!bang") -}}</th>{{- '' -}}
+        <th>{{- _("SafeSearch") -}}</th>{{- '' -}}
+        <th>{{- _("Time range") -}}</th>{{- '' -}}
+        <th>{{- _("Weight") }}</th>
+        {%- if enable_metrics -%}
+          <th>{{- _("Response time") -}}</th>
+        {%- endif -%}
+        <th>{{- _("Max time") -}}</th>
+        {%- if enable_metrics -%}
+          <th>{{- _("Reliability") }}</th>
+        {%- endif -%}
+      </tr>{{- '' -}}
+
+      {%- for group, group_bang, engines in engines_by_category[categ] | group_engines_in_tab -%}
+
+        {%- if loop.length > 1 -%}
+          <tr class="pref-group" >{{- '' -}}
+            <th colspan="2">{{- _(group) -}}</th>{{- '' -}}
+            <th colspan="8">
+              {%- if group_bang -%}
+                <span class="bang">{{- group_bang -}}</span>
+              {%- endif -%}</th>{{- '' -}}
+          </tr>{{- '' -}}
+        {%- endif -%}
+
+        {%- for search_engine in engines -%}
+          {%- if not search_engine.private -%}
+            {%- set engine_id = 'engine_' + search_engine.name|replace(' ', '_') + '__' + categ|replace(' ', '_') -%}
+            <tr>{{- '' -}}
+              <td>
+                {%- if can_edit_engines -%}
+                  {{- checkbox_onoff_reversed(engine_id, (search_engine.name, categ) in disabled_engines) -}}
+                {%- else -%}
+                  <input
+                    type="checkbox"
+                    id="{{ engine_id }}"
+                    class="checkbox-onoff reversed-checkbox"
+                    {%- if (search_engine.name, categ) in disabled_engines %} checked{% endif %}
+                    disabled
+                    aria-label="{{ search_engine.name }}"
+                  >
+                {%- endif -%}
+              </td>{{- '' -}}
+              <th class="name" data-engine-name="{{ search_engine.name }}">
+                {%- if search_engine.enable_http -%}
+                  {{- icon_big('alert', 'No HTTPS') -}}
+                {%- endif -%}
+                <label for="{{ engine_id }}">
+                  {{- ' ' -}}{{- search_engine.name -}}
+                  {%- if search_engine.language -%}
+                    {{- ' ' -}}({{search_engine.language | upper}})
+                  {%- endif -%}
+                </label>
+                {{- engine_about(search_engine) -}}
+              </th>{{- '' -}}
+              <td class="shortcut">{{- '' -}}
+                <span class="bang">{{ '!' + shortcuts[search_engine.name] }}</span>{{- '' -}}
+              </td>{{- '' -}}
+              <td>
+                {{- checkbox(None, supports[search_engine.name]['safesearch'], true) -}}
+              </td>{{- '' -}}
+              <td>
+                {{- checkbox(None, supports[search_engine.name]['time_range_support'], true) -}}
+              </td>{{- '' -}}
+              <td>{{- search_engine.weight or '1.0' -}}</td>{{- '' -}}
+              {%- if enable_metrics -%}
+                {{- engine_time(search_engine.name) -}}
+              {%- endif -%}
+              <td class="{{ 'danger' if stats[search_engine.name]['warn_timeout'] else '' }}">
+                {{- search_engine.timeout -}}
+              </td>{{- '' -}}
+              {%- if enable_metrics -%}
+                {{- engine_reliability(search_engine.name) -}}
+              {%- endif -%}
+            </tr>
+          {%- endif -%}
+        {%- endfor -%}
+      {%- endfor -%}
+    </table>{{- '' -}}
+  </div>
+
+  {{- tab_footer() -}}
+
+{%- endfor -%}

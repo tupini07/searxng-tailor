@@ -2,6 +2,7 @@
 """Multi-device accounts & live sync plugin for SearXNG (preferences, domain rules, custom !bangs)."""
 
 import contextlib
+import copy
 from datetime import datetime, timedelta, timezone
 import hashlib
 from http.cookies import SimpleCookie
@@ -108,6 +109,47 @@ _SESSION_CACHE_LOCK = threading.Lock()
 _VERIFIED_SESSION_CACHE: dict[str, tuple[int, float]] = {}
 _DUMMY_PW_HASH = generate_password_hash("tailor-timing-guard-placeholder", method="scrypt")
 
+_ENGINE_RUNTIME_LOCK = threading.RLock()
+_BASE_ENGINE_SPECS: dict[str, dict[str, t.Any]] = {}
+_APPLIED_ENGINE_KEYS_REV = -1
+
+MANAGED_KEY_ENGINES: list[dict[str, t.Any]] = [
+    {
+        "name": "marginalia",
+        "label": "Marginalia Search",
+        "shortcut": "mar",
+        "description": "Independent small-web search indexing non-commercial, text-heavy personal sites.",
+        "docs_url": "https://about.marginalia-search.com/article/api/",
+        "supports_filter": True,
+    },
+    {
+        "name": "braveapi",
+        "label": "Brave Search API",
+        "shortcut": "brapi",
+        "description": "Official Brave Web Search JSON API.",
+        "docs_url": "https://api-dashboard.search.brave.com/documentation",
+        "supports_filter": False,
+    },
+    {
+        "name": "exaapi",
+        "label": "Exa Search API",
+        "shortcut": "exa",
+        "description": "Neural & keyword web search API.",
+        "docs_url": "https://docs.exa.ai/",
+        "supports_filter": False,
+    },
+    {
+        "name": "jina",
+        "label": "Jina Search API",
+        "shortcut": "ji",
+        "description": "Clean web search via Jina API.",
+        "docs_url": "https://jina.ai/reader/",
+        "supports_filter": False,
+    },
+]
+MANAGED_KEY_ENGINE_MAP: dict[str, dict[str, t.Any]] = {e["name"]: e for e in MANAGED_KEY_ENGINES}
+ENGINE_PREF_KEYS = frozenset({"disabled_engines", "enabled_engines"})
+
 
 def _norm_host(host: str) -> str:
     h = (host or "").strip().lower().split("/")[0].split(":")[0].rstrip(".")
@@ -196,6 +238,13 @@ def _ensure_db() -> None:
                 );
                 CREATE INDEX IF NOT EXISTS idx_auth_failures_ts ON auth_failures(ts);
                 CREATE INDEX IF NOT EXISTS idx_auth_failures_ip ON auth_failures(ip, ts);
+                CREATE TABLE IF NOT EXISTS instance_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    rev INTEGER NOT NULL DEFAULT 1,
+                    updated_by TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL
+                );
                 """
             )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
@@ -203,6 +252,48 @@ def _ensure_db() -> None:
                 conn.execute("ALTER TABLE users ADD COLUMN ai_json TEXT NOT NULL DEFAULT '{}'")
             if "is_admin" not in cols:
                 conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+
+            now = int(time.time())
+            eng_row = conn.execute("SELECT 1 FROM instance_settings WHERE key = 'engines'").fetchone()
+            if not eng_row:
+                seed_dis = ""
+                seed_en = ""
+                seed_by = ""
+                user_rows = conn.execute(
+                    "SELECT id, username, is_admin, prefs_json FROM users WHERE prefs_json IS NOT NULL ORDER BY updated_at DESC, id ASC"
+                ).fetchall()
+                for ur in user_rows:
+                    if _is_user_admin(str(ur["username"]), ur["is_admin"]):
+                        try:
+                            parsed_p = json.loads(ur["prefs_json"] or "{}")
+                            if isinstance(parsed_p, dict):
+                                seed_dis = str(parsed_p.get("disabled_engines") or "")
+                                seed_en = str(parsed_p.get("enabled_engines") or "")
+                                seed_by = str(ur["username"] or "")
+                                break
+                        except Exception:
+                            pass
+                conn.execute(
+                    "INSERT OR IGNORE INTO instance_settings (key, value, rev, updated_by, updated_at) VALUES ('engines', ?, 1, ?, ?)",
+                    (json.dumps({"disabled_engines": seed_dis, "enabled_engines": seed_en}), seed_by, now),
+                )
+                # Strip legacy per-user engine overrides so engine configuration is strictly instance-wide
+                for ur in user_rows:
+                    try:
+                        parsed_p = json.loads(ur["prefs_json"] or "{}")
+                        if isinstance(parsed_p, dict) and any(k in parsed_p for k in ENGINE_PREF_KEYS):
+                            cleaned_p = {k: v for k, v in parsed_p.items() if k not in ENGINE_PREF_KEYS}
+                            conn.execute(
+                                "UPDATE users SET prefs_json = ? WHERE id = ?",
+                                (json.dumps(cleaned_p), int(ur["id"])),
+                            )
+                    except Exception:
+                        pass
+
+            conn.execute(
+                "INSERT OR IGNORE INTO instance_settings (key, value, rev, updated_by, updated_at) VALUES ('engine_keys', '{}', 1, '', ?)",
+                (now,),
+            )
         _DB_INITIALIZED = True
 
 
@@ -389,8 +480,343 @@ def _serialize_preferences(prefs: Preferences) -> dict[str, str]:
     return out
 
 
-def _apply_saved_prefs_to_request(req: "SXNG_Request", saved_prefs: dict[str, str]) -> None:
+def _strip_engine_prefs(prefs_dict: dict[str, str] | None) -> dict[str, str]:
+    if not prefs_dict:
+        return {}
+    return {k: v for k, v in prefs_dict.items() if k not in ENGINE_PREF_KEYS}
+
+
+def _compose_prefs_rev(user_rev: int | str, engines_rev: int | str) -> str:
+    return f"{user_rev}:{engines_rev}"
+
+
+def _mask_secret(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if len(s) <= 8:
+        return "••••••••"
+    return f"{s[:3]}••••••{s[-3:]}"
+
+
+def _capture_base_engine_specs() -> None:
+    with _ENGINE_RUNTIME_LOCK:
+        if _BASE_ENGINE_SPECS:
+            return
+        engines_list = searx.settings.get("engines") or []
+        found: set[str] = set()
+        for spec in engines_list:
+            name = str(spec.get("name") or "")
+            if name in MANAGED_KEY_ENGINE_MAP:
+                _BASE_ENGINE_SPECS[name] = copy.deepcopy(spec)
+                found.add(name)
+        for name, meta in MANAGED_KEY_ENGINE_MAP.items():
+            if name not in found:
+                fallback = {
+                    "name": name,
+                    "engine": name,
+                    "shortcut": meta["shortcut"],
+                    "disabled": True,
+                    "inactive": True,
+                }
+                _BASE_ENGINE_SPECS[name] = copy.deepcopy(fallback)
+
+
+def _find_or_create_settings_engine_spec(engine_name: str) -> dict[str, t.Any]:
+    engines_list = searx.settings.setdefault("engines", [])
+    for spec in engines_list:
+        if spec.get("name") == engine_name:
+            return spec
+    spec = copy.deepcopy(_BASE_ENGINE_SPECS[engine_name])
+    engines_list.append(spec)
+    return spec
+
+
+def _unregister_dynamic_engine(engine_name: str) -> None:
+    import searx.engines
+    from searx.search.processors import PROCESSORS
+
+    searx.engines.engines.pop(engine_name, None)
+    stale_shortcuts = [sc for sc, ename in searx.engines.engine_shortcuts.items() if ename == engine_name]
+    for sc in stale_shortcuts:
+        searx.engines.engine_shortcuts.pop(sc, None)
+    for cat_list in searx.engines.categories.values():
+        cat_list[:] = [e for e in cat_list if getattr(e, "name", None) != engine_name]
+    PROCESSORS.pop(engine_name, None)
+
+
+def _ensure_engine_metrics_and_network(eng_obj: t.Any) -> None:
+    import searx.metrics
+    from searx.network import network as sxng_net
+
+    eng_name = eng_obj.name
+    if searx.metrics.counter_storage is not None and searx.metrics.histogram_storage is not None:
+        if searx.metrics.counter("engine", eng_name, "search", "count", "sent") is None:
+            timeout_val = max(2.0, float(getattr(eng_obj, "timeout", 3.0) or 3.0))
+            hist_w = 0.1
+            hist_sz = int(1.5 * timeout_val / hist_w)
+            searx.metrics.counter_storage.configure("engine", eng_name, "search", "count", "sent")
+            searx.metrics.counter_storage.configure("engine", eng_name, "search", "count", "successful")
+            searx.metrics.counter_storage.configure("engine", eng_name, "search", "count", "error")
+            searx.metrics.counter_storage.configure("engine", eng_name, "score")
+            searx.metrics.histogram_storage.configure(1, 100, "engine", eng_name, "result", "count")
+            searx.metrics.histogram_storage.configure(hist_w, hist_sz, "engine", eng_name, "time", "http")
+            searx.metrics.histogram_storage.configure(hist_w, hist_sz, "engine", eng_name, "time", "total")
+
+    if eng_name not in sxng_net.NETWORKS:
+        out_cfg = searx.settings.get("outgoing") or {}
+        default_params: dict[str, t.Any] = {
+            "enable_http": False,
+            "verify": out_cfg.get("verify", True),
+            "enable_http2": out_cfg.get("enable_http2", True),
+            "enable_http3": False,
+            "max_connections": out_cfg.get("pool_connections", 100),
+            "local_addresses": out_cfg.get("source_ips"),
+            "using_tor_proxy": out_cfg.get("using_tor_proxy", False),
+            "proxies": out_cfg.get("proxies"),
+            "max_redirects": out_cfg.get("max_redirects", 30),
+            "retries": out_cfg.get("retries", 1),
+            "retry_on_http_error": False,
+        }
+        eng_net = getattr(eng_obj, "network", None)
+        if isinstance(eng_net, str) and eng_net in sxng_net.NETWORKS:
+            sxng_net.NETWORKS[eng_name] = sxng_net.NETWORKS[eng_net]
+        else:
+            net_params = dict(default_params)
+            if isinstance(eng_net, dict):
+                net_params.update(eng_net)
+            else:
+                for attr_name in list(default_params.keys()):
+                    if hasattr(eng_obj, attr_name):
+                        net_params[attr_name] = getattr(eng_obj, attr_name)
+            net_params["logger_name"] = eng_name
+            sxng_net.NETWORKS[eng_name] = sxng_net.Network(**net_params)
+
+
+def _register_dynamic_engine(eng_obj: t.Any, fallback_shortcut: str) -> bool:
+    import searx.engines
+    from searx.search.processors import PROCESSORS
+
+    eng_name = eng_obj.name
+    _unregister_dynamic_engine(eng_name)
+
+    sc = str(getattr(eng_obj, "shortcut", "") or "").strip()
+    if not sc or sc == "-" or sc in searx.engines.engine_shortcuts:
+        cand = fallback_shortcut
+        idx = 2
+        while cand in searx.engines.engine_shortcuts and searx.engines.engine_shortcuts[cand] != eng_name:
+            cand = f"{fallback_shortcut}{idx}"
+            idx += 1
+        sc = cand
+        eng_obj.shortcut = sc
+
+    searx.engines.engines[eng_name] = eng_obj
+    searx.engines.engine_shortcuts[sc] = eng_name
+    for cat_name in eng_obj.categories:
+        cat_list = searx.engines.categories.setdefault(cat_name, [])
+        if all(getattr(e, "name", None) != eng_name for e in cat_list):
+            cat_list.append(eng_obj)
+
+    _ensure_engine_metrics_and_network(eng_obj)
+
+    eng_type = getattr(eng_obj, "engine_type", "online")
+    proc_cls = PROCESSORS.processor_types.get(eng_type)
+    if proc_cls is None:
+        _unregister_dynamic_engine(eng_name)
+        return False
+    eng_proc = proc_cls(eng_obj)
+    if hasattr(eng_obj, "init") and callable(eng_obj.init):
+        init_ok = bool(eng_proc.init_engine())
+    else:
+        init_ok = True
+    if not PROCESSORS.register_processor(eng_proc, init_ok):
+        _unregister_dynamic_engine(eng_name)
+        return False
+    return True
+
+
+def _apply_single_managed_engine(engine_name: str, cfg: dict[str, t.Any] | None) -> tuple[bool, str]:
+    import searx.engines
+
+    _capture_base_engine_specs()
+    if engine_name not in MANAGED_KEY_ENGINE_MAP:
+        return False, "Unsupported engine"
+
+    meta = MANAGED_KEY_ENGINE_MAP[engine_name]
+    base_spec = copy.deepcopy(_BASE_ENGINE_SPECS[engine_name])
+    spec = _find_or_create_settings_engine_spec(engine_name)
+
+    api_key = str((cfg or {}).get("api_key") or "").strip()
+    filter_name = str((cfg or {}).get("filter_name") or "").strip() if meta.get("supports_filter") else ""
+
+    if not api_key:
+        _unregister_dynamic_engine(engine_name)
+        spec.clear()
+        spec.update(base_spec)
+        if not spec.get("inactive", True) and spec.get("api_key"):
+            eng_obj = searx.engines.load_engine(spec)
+            if eng_obj is not None:
+                _register_dynamic_engine(eng_obj, meta["shortcut"])
+        return True, ""
+
+    if engine_name == "marginalia" and api_key.lower() == "public":
+        return False, "Marginalia retired the 'public' key — enter your personal API key."
+
+    new_spec = copy.deepcopy(base_spec)
+    new_spec["inactive"] = False
+    new_spec["disabled"] = True
+    new_spec["api_key"] = api_key
+    if not new_spec.get("shortcut") or new_spec.get("shortcut") == "-":
+        new_spec["shortcut"] = meta["shortcut"]
+    if meta.get("supports_filter"):
+        new_spec["filter_name"] = filter_name
+
+    old_snapshot = copy.deepcopy(spec)
+    _unregister_dynamic_engine(engine_name)
+    spec.clear()
+    spec.update(new_spec)
+
+    eng_obj = searx.engines.load_engine(spec)
+    if eng_obj is None or not _register_dynamic_engine(eng_obj, meta["shortcut"]):
+        spec.clear()
+        spec.update(old_snapshot)
+        if not old_snapshot.get("inactive", True) and old_snapshot.get("api_key"):
+            prev_obj = searx.engines.load_engine(spec)
+            if prev_obj is not None:
+                _register_dynamic_engine(prev_obj, meta["shortcut"])
+        detail = " and filter name" if filter_name else ""
+        return False, f"Engine initialization failed — verify your API key{detail}."
+
+    return True, ""
+
+
+def _sync_engine_keys_runtime(keys_map: dict[str, t.Any], keys_rev: int, force: bool = False) -> None:
+    global _APPLIED_ENGINE_KEYS_REV
+    if not force and _APPLIED_ENGINE_KEYS_REV == keys_rev:
+        return
+    with _ENGINE_RUNTIME_LOCK:
+        if not force and _APPLIED_ENGINE_KEYS_REV == keys_rev:
+            return
+        _capture_base_engine_specs()
+        for name in MANAGED_KEY_ENGINE_MAP:
+            entry = keys_map.get(name) if isinstance(keys_map, dict) else None
+            _apply_single_managed_engine(name, entry if isinstance(entry, dict) else None)
+        _APPLIED_ENGINE_KEYS_REV = keys_rev
+
+
+def _load_instance_engines_state(conn: sqlite3.Connection | None = None) -> dict[str, t.Any]:
+    _ensure_db()
+    if conn is None:
+        with _connect() as c:
+            return _load_instance_engines_state(c)
+
+    rows = conn.execute(
+        "SELECT key, value, rev, updated_by, updated_at FROM instance_settings WHERE key IN ('engines', 'engine_keys')"
+    ).fetchall()
+    by_key = {str(r["key"]): r for r in rows}
+
+    eng_row = by_key.get("engines")
+    dis_str = ""
+    en_str = ""
+    eng_rev = 1
+    updated_by = ""
+    updated_at = 0
+    if eng_row:
+        eng_rev = int(eng_row["rev"])
+        updated_by = str(eng_row["updated_by"] or "")
+        updated_at = int(eng_row["updated_at"] or 0)
+        try:
+            parsed = json.loads(eng_row["value"] or "{}")
+            if isinstance(parsed, dict):
+                dis_str = str(parsed.get("disabled_engines") or "")
+                en_str = str(parsed.get("enabled_engines") or "")
+        except Exception:
+            pass
+
+    keys_row = by_key.get("engine_keys")
+    keys_rev = 1
+    keys_dict: dict[str, dict[str, t.Any]] = {}
+    if keys_row:
+        keys_rev = int(keys_row["rev"])
+        try:
+            parsed_k = json.loads(keys_row["value"] or "{}")
+            if isinstance(parsed_k, dict):
+                keys_dict = {str(k): v for k, v in parsed_k.items() if isinstance(v, dict)}
+        except Exception:
+            pass
+
+    return {
+        "disabled_engines": dis_str,
+        "enabled_engines": en_str,
+        "rev": eng_rev,
+        "updated_by": updated_by,
+        "updated_at": updated_at,
+        "keys_rev": keys_rev,
+        "keys": keys_dict,
+    }
+
+
+def _get_request_shared_engines() -> dict[str, t.Any]:
+    if flask.has_request_context():
+        cached = getattr(flask.g, "tailor_shared_engines", None)
+        if cached is not None:
+            return cached
+    state = _load_instance_engines_state()
+    if flask.has_request_context():
+        flask.g.tailor_shared_engines = state
+    return state
+
+
+def _build_managed_keys_summary(keys_map: dict[str, dict[str, t.Any]]) -> list[dict[str, t.Any]]:
+    import searx.engines
+
+    out: list[dict[str, t.Any]] = []
+    for meta in MANAGED_KEY_ENGINES:
+        name = meta["name"]
+        entry = keys_map.get(name) if isinstance(keys_map, dict) else None
+        raw_key = str((entry or {}).get("api_key") or "").strip()
+        base_spec = _BASE_ENGINE_SPECS.get(name) or {}
+        yaml_key = str(base_spec.get("api_key") or "").strip() if not base_spec.get("inactive", True) else ""
+        active_obj = searx.engines.engines.get(name)
+        out.append(
+            {
+                "name": name,
+                "label": meta["label"],
+                "shortcut": getattr(active_obj, "shortcut", None) or meta["shortcut"],
+                "description": meta["description"],
+                "docs_url": meta["docs_url"],
+                "supports_filter": bool(meta.get("supports_filter")),
+                "configured": bool(raw_key or yaml_key),
+                "source": "admin" if raw_key else ("yaml" if yaml_key else "none"),
+                "masked_key": _mask_secret(raw_key or yaml_key),
+                "filter_name": str((entry or {}).get("filter_name") or ""),
+                "registered": active_obj is not None,
+            }
+        )
+    return out
+
+
+def _apply_shared_engines_to_prefs(prefs: Preferences, shared_engines: dict[str, t.Any]) -> None:
+    import searx.engines
+    from searx.preferences import EnginesSetting
+
+    prefs.engines = EnginesSetting("engines", engines=searx.engines.engines.values())
+    prefs.engines.parse_cookie(
+        str(shared_engines.get("disabled_engines") or ""),
+        str(shared_engines.get("enabled_engines") or ""),
+    )
+
+
+def _apply_saved_prefs_to_request(
+    req: "SXNG_Request",
+    saved_prefs: dict[str, str],
+    shared_engines: dict[str, t.Any],
+    *,
+    is_admin: bool = False,
+) -> None:
     from searx import webapp
+
+    _sync_engine_keys_runtime(shared_engines["keys"], shared_engines["keys_rev"])
 
     client_pref = ClientPref.from_http_request(req)
     prefs = Preferences(
@@ -405,7 +831,8 @@ def _apply_saved_prefs_to_request(req: "SXNG_Request", saved_prefs: dict[str, st
         prefs.key_value_settings["method"].value = "GET"
 
     locked = set(searx.get_setting("preferences.lock") or [])
-    unlocked = {k: v for k, v in saved_prefs.items() if k not in locked}
+    personal = _strip_engine_prefs(saved_prefs)
+    unlocked = {k: v for k, v in personal.items() if k not in locked}
     if unlocked.get("theme") and unlocked["theme"] not in webapp.themes and "tailor" in webapp.themes:
         unlocked["theme"] = "tailor"
 
@@ -413,6 +840,10 @@ def _apply_saved_prefs_to_request(req: "SXNG_Request", saved_prefs: dict[str, st
         prefs.parse_dict(unlocked)
     except Exception:
         pass
+
+    _apply_shared_engines_to_prefs(prefs, shared_engines)
+    if not is_admin:
+        prefs.engines.locked = True
 
     # Preserve one-off query/form overrides on non-POST /preferences requests
     if not (req.endpoint == "preferences" and req.method == "POST"):
@@ -423,6 +854,8 @@ def _apply_saved_prefs_to_request(req: "SXNG_Request", saved_prefs: dict[str, st
                 prefs.parse_dict(req.form)
         except Exception:
             pass
+        if not is_admin:
+            _apply_shared_engines_to_prefs(prefs, shared_engines)
 
     if not prefs.get_value("language"):
         lang = webapp._get_browser_language(req, webapp.settings["search"]["languages"])
@@ -462,6 +895,10 @@ def _load_session_user(token: str) -> dict[str, t.Any] | None:
             return None
         if row["expires_at"] - now < 300 * 86400:
             conn.execute("UPDATE sessions SET expires_at = ? WHERE token_hash = ?", (now + SESSION_TTL, th))
+        shared_engines = _load_instance_engines_state(conn)
+
+    if flask.has_request_context():
+        flask.g.tailor_shared_engines = shared_engines
 
     _cache_verified_token(th, int(row["id"]))
 
@@ -492,7 +929,9 @@ def _load_session_user(token: str) -> dict[str, t.Any] | None:
     prefs_dict = None
     if row["prefs_json"]:
         try:
-            prefs_dict = json.loads(row["prefs_json"])
+            raw_prefs = json.loads(row["prefs_json"])
+            if isinstance(raw_prefs, dict):
+                prefs_dict = _strip_engine_prefs(raw_prefs)
         except Exception:
             prefs_dict = None
 
@@ -515,23 +954,65 @@ def get_active_user() -> dict[str, t.Any] | None:
     return getattr(flask.g, "tailor_user", None)
 
 
-def save_user_preferences(user_id: int, prefs: Preferences, response: flask.Response) -> dict[str, str]:
-    prefs_dict = _serialize_preferences(prefs)
+def save_user_preferences(
+    user_id: int,
+    prefs: Preferences,
+    response: flask.Response,
+    *,
+    is_admin: bool = False,
+    username: str = "",
+    allow_shared_engine_update: bool = True,
+) -> dict[str, str]:
+    serialized = _serialize_preferences(prefs)
+    personal_dict = _strip_engine_prefs(serialized)
     now = int(time.time())
     _ensure_db()
     with _connect() as conn:
         cur = conn.execute(
             "UPDATE users SET prefs_json = ?, prefs_rev = prefs_rev + 1, updated_at = ? WHERE id = ? RETURNING prefs_rev",
-            (json.dumps(prefs_dict), now, user_id),
+            (json.dumps(personal_dict), now, user_id),
         )
         row = cur.fetchone()
         new_rev = int(row["prefs_rev"]) if row else 1
+
+        cur_shared = _load_instance_engines_state(conn)
+        final_shared = cur_shared
+        if is_admin and allow_shared_engine_update:
+            new_dis = str(serialized.get("disabled_engines") or "")
+            new_en = str(serialized.get("enabled_engines") or "")
+            if (new_dis, new_en) != (cur_shared["disabled_engines"], cur_shared["enabled_engines"]):
+                ecur = conn.execute(
+                    """
+                    UPDATE instance_settings
+                    SET value = ?, rev = rev + 1, updated_by = ?, updated_at = ?
+                    WHERE key = 'engines'
+                    RETURNING rev
+                    """,
+                    (json.dumps({"disabled_engines": new_dis, "enabled_engines": new_en}), username, now),
+                )
+                erow = ecur.fetchone()
+                new_eng_rev = int(erow["rev"]) if erow else cur_shared["rev"] + 1
+                final_shared = {
+                    **cur_shared,
+                    "disabled_engines": new_dis,
+                    "enabled_engines": new_en,
+                    "rev": new_eng_rev,
+                    "updated_by": username,
+                    "updated_at": now,
+                }
+        else:
+            _apply_shared_engines_to_prefs(prefs, cur_shared)
+            prefs.engines.save(response)
+
+    if flask.has_request_context():
+        flask.g.tailor_shared_engines = final_shared
+
     user = get_active_user()
     if user and user["id"] == user_id:
-        user["prefs_dict"] = prefs_dict
+        user["prefs_dict"] = personal_dict
         user["prefs_rev"] = new_rev
-    _set_prefs_rev_cookie(response, new_rev)
-    return prefs_dict
+    _set_prefs_rev_cookie(response, _compose_prefs_rev(new_rev, final_shared["rev"]))
+    return personal_dict
 
 
 def save_user_ai(user_id: int, ai_cfg: dict[str, t.Any]) -> dict[str, t.Any]:
@@ -1105,6 +1586,7 @@ class SXNGPlugin(Plugin):
         )
 
     def init(self, app: "flask.Flask") -> bool:
+        _capture_base_engine_specs()
         _ensure_db()
 
         if "tailor_account_status" in app.view_functions:
@@ -1113,6 +1595,7 @@ class SXNGPlugin(Plugin):
         @app.before_request
         def _tailor_accounts_before_request():
             flask.g.tailor_user = None
+            flask.g.tailor_shared_engines = None
             ep = flask.request.endpoint or ""
 
             if REQUIRE_AUTH and ep == "robots":
@@ -1133,15 +1616,28 @@ class SXNGPlugin(Plugin):
             if not user:
                 if REQUIRE_AUTH and ep not in AUTH_FLOW_ENDPOINTS:
                     return _deny_unauthenticated()
+                if ep not in AUTH_FLOW_ENDPOINTS:
+                    shared_anon = _get_request_shared_engines()
+                    _sync_engine_keys_runtime(shared_anon["keys"], shared_anon["keys_rev"])
+                    req_anon = t.cast("SXNG_Request", flask.request)
+                    if hasattr(req_anon, "preferences"):
+                        _apply_shared_engines_to_prefs(req_anon.preferences, shared_anon)
+                        req_anon.preferences.engines.locked = True
                 return None
 
             flask.g.tailor_user = user
+            shared_engines = _get_request_shared_engines()
 
             req = t.cast("SXNG_Request", flask.request)
             if hasattr(req, "preferences"):
                 if getattr(req, "errors", None):
                     req.errors.clear()
-                _apply_saved_prefs_to_request(req, user["prefs_dict"] or {})
+                _apply_saved_prefs_to_request(
+                    req,
+                    user["prefs_dict"] or {},
+                    shared_engines,
+                    is_admin=bool(user.get("is_admin")),
+                )
 
             if ep == "search" and user["bangs"] and hasattr(req, "form"):
                 q = (req.form.get("q") or "").strip()
@@ -1190,7 +1686,21 @@ class SXNGPlugin(Plugin):
                     req.args.get("preferences_preview_only") != "true"
                 )
                 if (saved_via_post or saved_via_link) and hasattr(req, "preferences"):
-                    save_user_preferences(user["id"], req.preferences, response)
+                    allow_eng_update = True
+                    if saved_via_post and not saved_via_link and bool(user.get("is_admin")):
+                        form_rev = str(req.form.get("tailor_shared_rev") or "").strip()
+                        form_dirty = str(req.form.get("tailor_shared_dirty") or "").strip()
+                        cur_shared = _load_instance_engines_state()
+                        if form_rev and form_rev != str(cur_shared["rev"]) and form_dirty == "0":
+                            allow_eng_update = False
+                    save_user_preferences(
+                        user["id"],
+                        req.preferences,
+                        response,
+                        is_admin=bool(user.get("is_admin")),
+                        username=str(user["username"]),
+                        allow_shared_engine_update=allow_eng_update,
+                    )
                     return response
 
             if ep == "clear_cookies":
@@ -1211,25 +1721,40 @@ class SXNGPlugin(Plugin):
                 "tailor_assistant_page",
                 "tailor_proofread_page",
             ):
+                shared_engines = _get_request_shared_engines()
+                expected_rev = _compose_prefs_rev(user["prefs_rev"], shared_engines["rev"])
                 browser_rev = flask.request.cookies.get(PREFS_REV_COOKIE)
-                if browser_rev != str(user["prefs_rev"]):
+                if browser_rev != expected_rev:
                     if user["prefs_dict"] is not None:
                         req.preferences.save(response)
                     else:
                         for cname in flask.request.cookies:
                             if cname not in (SESSION_COOKIE, PREFS_REV_COOKIE):
                                 response.delete_cookie(cname, path="/")
-                    _set_prefs_rev_cookie(response, user["prefs_rev"])
+                        req.preferences.engines.save(response)
+                    _set_prefs_rev_cookie(response, expected_rev)
 
             return response
 
         @app.context_processor
         def _tailor_accounts_ctx():
             user = getattr(flask.g, "tailor_user", None)
+            shared_engines = getattr(flask.g, "tailor_shared_engines", None)
+            is_admin = bool(user and user.get("is_admin"))
+            shared_ctx: dict[str, t.Any] | None = None
+            if shared_engines is not None:
+                shared_ctx = {
+                    "rev": shared_engines["rev"],
+                    "updated_by": shared_engines["updated_by"],
+                    "updated_at": shared_engines["updated_at"],
+                    "is_admin": is_admin,
+                    "managed_keys": _build_managed_keys_summary(shared_engines["keys"]) if is_admin else [],
+                }
             base_ctx: dict[str, t.Any] = {
                 "tailor_allow_registration": ALLOW_REGISTRATION,
                 "tailor_require_auth": REQUIRE_AUTH,
                 "tailor_min_password_len": MIN_PASSWORD_LEN,
+                "tailor_shared_engines": shared_ctx,
             }
             if not user:
                 base_ctx["tailor_account"] = None
@@ -1237,7 +1762,7 @@ class SXNGPlugin(Plugin):
             base_ctx["tailor_account"] = {
                 "username": user["username"],
                 "initial": user["username"][0].upper(),
-                "is_admin": bool(user.get("is_admin")),
+                "is_admin": is_admin,
                 "bang_count": len(user["bangs"]),
             }
             return base_ctx
@@ -1357,7 +1882,7 @@ class SXNGPlugin(Plugin):
             req = t.cast("SXNG_Request", flask.request)
             prefs_json = None
             if import_current and hasattr(req, "preferences"):
-                prefs_json = json.dumps(_serialize_preferences(req.preferences))
+                prefs_json = json.dumps(_strip_engine_prefs(_serialize_preferences(req.preferences)))
 
             domains_json = json.dumps(_default_domain_rules())
             pw_hash = generate_password_hash(password, method="scrypt")
@@ -1380,7 +1905,7 @@ class SXNGPlugin(Plugin):
 
             resp = flask.jsonify({"ok": True, "username": username})
             _set_session_cookie(resp, token)
-            _set_prefs_rev_cookie(resp, 1)
+            resp.delete_cookie(PREFS_REV_COOKIE, path="/")
             resp.headers["Cache-Control"] = "no-store"
             return resp
 
@@ -1683,5 +2208,222 @@ class SXNGPlugin(Plugin):
                 return resp
 
             return flask.jsonify({"error": "Unknown admin action"}), 400
+
+        @app.route("/tailor/admin/engines", methods=["GET", "POST"], endpoint="tailor_admin_engines")
+        def tailor_admin_engines():
+            global _APPLIED_ENGINE_KEYS_REV
+            import searx.engines
+
+            user = get_active_user()
+            if not user:
+                return flask.jsonify({"error": "Sign in required"}), 401
+            if not user.get("is_admin"):
+                return flask.jsonify({"error": "Admin access required"}), 403
+
+            _ensure_db()
+            if flask.request.method == "GET":
+                state = _load_instance_engines_state()
+                _sync_engine_keys_runtime(state["keys"], state["keys_rev"])
+                resp = flask.jsonify(
+                    {
+                        "rev": state["rev"],
+                        "updated_by": state["updated_by"],
+                        "updated_at": state["updated_at"],
+                        "managed_keys": _build_managed_keys_summary(state["keys"]),
+                    }
+                )
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+
+            if not _require_csrf():
+                return flask.jsonify({"error": "Missing security header"}), 403
+
+            data = flask.request.get_json(silent=True) or {}
+            action = str(data.get("action") or "").strip().lower()
+            now = int(time.time())
+            uname = str(user["username"])
+
+            if action == "reset_defaults":
+                with _connect() as conn:
+                    ecur = conn.execute(
+                        """
+                        UPDATE instance_settings
+                        SET value = ?, rev = rev + 1, updated_by = ?, updated_at = ?
+                        WHERE key = 'engines'
+                        RETURNING rev
+                        """,
+                        (json.dumps({"disabled_engines": "", "enabled_engines": ""}), uname, now),
+                    )
+                    erow = ecur.fetchone()
+                    new_rev = int(erow["rev"]) if erow else 1
+                    state = _load_instance_engines_state(conn)
+                flask.g.tailor_shared_engines = state
+                resp = flask.jsonify(
+                    {
+                        "ok": True,
+                        "rev": new_rev,
+                        "updated_by": uname,
+                        "managed_keys": _build_managed_keys_summary(state["keys"]),
+                    }
+                )
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+
+            engine_name = str(data.get("engine") or "").strip().lower()
+            if engine_name not in MANAGED_KEY_ENGINE_MAP:
+                return flask.jsonify({"error": "Unsupported API-key engine"}), 400
+            meta = MANAGED_KEY_ENGINE_MAP[engine_name]
+
+            if action == "set_key":
+                state = _load_instance_engines_state()
+                existing_entry = state["keys"].get(engine_name) or {}
+                raw_key = str(data.get("api_key") or "").strip()
+                if not raw_key:
+                    raw_key = str(existing_entry.get("api_key") or "").strip()
+                if not raw_key or len(raw_key) > 512:
+                    return flask.jsonify({"error": "Enter a valid API key"}), 400
+
+                filter_name = ""
+                if meta.get("supports_filter"):
+                    if "filter_name" in data:
+                        filter_name = str(data.get("filter_name") or "").strip()[:120]
+                    else:
+                        filter_name = str(existing_entry.get("filter_name") or "").strip()[:120]
+
+                enable_now = bool(data.get("enable", True))
+                candidate_entry: dict[str, t.Any] = {"api_key": raw_key}
+                if meta.get("supports_filter") and filter_name:
+                    candidate_entry["filter_name"] = filter_name
+
+                with _ENGINE_RUNTIME_LOCK:
+                    ok, err_msg = _apply_single_managed_engine(engine_name, candidate_entry)
+                    if not ok:
+                        return flask.jsonify({"error": err_msg or "Engine validation failed"}), 400
+
+                    with _connect() as conn:
+                        cur_state = _load_instance_engines_state(conn)
+                        updated_keys = dict(cur_state["keys"])
+                        updated_keys[engine_name] = candidate_entry
+                        kcur = conn.execute(
+                            """
+                            UPDATE instance_settings
+                            SET value = ?, rev = rev + 1, updated_by = ?, updated_at = ?
+                            WHERE key = 'engine_keys'
+                            RETURNING rev
+                            """,
+                            (json.dumps(updated_keys, sort_keys=True), uname, now),
+                        )
+                        krow = kcur.fetchone()
+                        new_keys_rev = int(krow["rev"]) if krow else cur_state["keys_rev"] + 1
+
+                        if enable_now:
+                            eng_obj = searx.engines.engines.get(engine_name)
+                            tab_cats = set(searx.settings.get("categories_as_tabs", {}).keys()) | {
+                                searx.engines.DEFAULT_CATEGORY
+                            }
+                            eng_cats = [c for c in getattr(eng_obj, "categories", ["general"]) if c in tab_cats]
+                            target_tokens = {f"{engine_name}__{c}" for c in eng_cats}
+
+                            dis_list = [
+                                x for x in cur_state["disabled_engines"].split(",") if x and x not in target_tokens
+                            ]
+                            en_list = [x for x in cur_state["enabled_engines"].split(",") if x]
+                            for tok in sorted(target_tokens):
+                                if tok not in en_list:
+                                    en_list.append(tok)
+
+                            conn.execute(
+                                """
+                                UPDATE instance_settings
+                                SET value = ?, rev = rev + 1, updated_by = ?, updated_at = ?
+                                WHERE key = 'engines'
+                                """,
+                                (
+                                    json.dumps(
+                                        {
+                                            "disabled_engines": ",".join(dis_list),
+                                            "enabled_engines": ",".join(en_list),
+                                        }
+                                    ),
+                                    uname,
+                                    now,
+                                ),
+                            )
+                        final_state = _load_instance_engines_state(conn)
+
+                    _APPLIED_ENGINE_KEYS_REV = new_keys_rev
+
+                flask.g.tailor_shared_engines = final_state
+                resp = flask.jsonify(
+                    {
+                        "ok": True,
+                        "rev": final_state["rev"],
+                        "updated_by": final_state["updated_by"],
+                        "managed_keys": _build_managed_keys_summary(final_state["keys"]),
+                    }
+                )
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+
+            if action == "remove_key":
+                prefix = f"{engine_name}__"
+                with _ENGINE_RUNTIME_LOCK:
+                    _apply_single_managed_engine(engine_name, None)
+                    with _connect() as conn:
+                        cur_state = _load_instance_engines_state(conn)
+                        updated_keys = dict(cur_state["keys"])
+                        updated_keys.pop(engine_name, None)
+                        kcur = conn.execute(
+                            """
+                            UPDATE instance_settings
+                            SET value = ?, rev = rev + 1, updated_by = ?, updated_at = ?
+                            WHERE key = 'engine_keys'
+                            RETURNING rev
+                            """,
+                            (json.dumps(updated_keys, sort_keys=True), uname, now),
+                        )
+                        krow = kcur.fetchone()
+                        new_keys_rev = int(krow["rev"]) if krow else cur_state["keys_rev"] + 1
+
+                        dis_list = [
+                            x for x in cur_state["disabled_engines"].split(",") if x and not x.startswith(prefix)
+                        ]
+                        en_list = [
+                            x for x in cur_state["enabled_engines"].split(",") if x and not x.startswith(prefix)
+                        ]
+                        conn.execute(
+                            """
+                            UPDATE instance_settings
+                            SET value = ?, rev = rev + 1, updated_by = ?, updated_at = ?
+                            WHERE key = 'engines'
+                            """,
+                            (
+                                json.dumps(
+                                    {
+                                        "disabled_engines": ",".join(dis_list),
+                                        "enabled_engines": ",".join(en_list),
+                                    }
+                                ),
+                                uname,
+                                now,
+                            ),
+                        )
+                        final_state = _load_instance_engines_state(conn)
+
+                    _APPLIED_ENGINE_KEYS_REV = new_keys_rev
+
+                flask.g.tailor_shared_engines = final_state
+                resp = flask.jsonify(
+                    {
+                        "ok": True,
+                        "rev": final_state["rev"],
+                        "updated_by": final_state["updated_by"],
+                        "managed_keys": _build_managed_keys_summary(final_state["keys"]),
+                    }
+                )
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+
+            return flask.jsonify({"error": "Unknown engine action"}), 400
 
         return True

@@ -6773,6 +6773,290 @@ body.results_endpoint .tailor-img-detail-engines {
   opacity: 0.75;
 }
 
+/* ==========================================================================
+   Shared Instance Engines & Admin API-Key Engines
+   ========================================================================== */
+
+.tailor-admin-engines-link {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--tailor-accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.tailor-admin-engines-link:hover {
+  text-decoration: underline;
+}
+
+body.preferences_endpoint .tabs > .tailor-engines-banner {
+  order: 0 !important;
+  flex: 0 0 100% !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  margin: 0 0 14px 0 !important;
+  padding: 14px 16px !important;
+  border-radius: 12px !important;
+  background: var(--tailor-bg-elev) !important;
+  border: 1px solid var(--tailor-subtle-border) !important;
+}
+
+body.preferences_endpoint .tailor-engines-banner-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+body.preferences_endpoint .tailor-engines-banner-copy {
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+body.preferences_endpoint .tailor-engines-banner-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+  font-weight: 650;
+  color: var(--tailor-fg);
+}
+
+body.preferences_endpoint .tailor-engines-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  background: var(--tailor-date-bg);
+  color: var(--tailor-tab);
+  border: 1px solid var(--tailor-subtle-border);
+}
+
+body.preferences_endpoint .tailor-engines-pill.is-admin {
+  background: rgba(255, 179, 64, 0.14);
+  color: var(--tailor-accent);
+  border-color: rgba(255, 179, 64, 0.35);
+}
+
+body.preferences_endpoint #main_preferences .tailor-engines-banner p.tailor-engines-banner-sub {
+  margin: 5px 0 0 0 !important;
+  font-size: 0.82rem !important;
+  line-height: 1.45 !important;
+  color: var(--tailor-crumb) !important;
+}
+
+body.preferences_endpoint .tailor-engines-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+body.preferences_endpoint .tailor-eng-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  background: var(--tailor-bg);
+  color: var(--tailor-fg);
+  border: 1px solid var(--tailor-input-border);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+body.preferences_endpoint .tailor-eng-action-btn:hover {
+  border-color: var(--tailor-accent);
+}
+body.preferences_endpoint .tailor-eng-action-btn.is-subtle {
+  color: var(--tailor-crumb);
+  border-color: var(--tailor-subtle-border);
+}
+body.preferences_endpoint .tailor-eng-action-btn.is-subtle:hover {
+  color: var(--tailor-fg);
+  border-color: var(--tailor-input-border);
+}
+
+body.preferences_endpoint .tailor-engine-keys-panel {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--tailor-subtle-border);
+}
+
+body.preferences_endpoint .tailor-engine-keys-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 10px;
+  font-size: 0.84rem;
+  font-weight: 650;
+  color: var(--tailor-fg);
+}
+
+body.preferences_endpoint .tailor-engine-keys-hint {
+  font-size: 0.76rem;
+  font-weight: 400;
+  color: var(--tailor-crumb);
+}
+
+body.preferences_endpoint .tailor-engine-keys-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  body.preferences_endpoint .tailor-engine-keys-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+body.preferences_endpoint .tailor-engine-key-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--tailor-bg);
+  border: 1px solid var(--tailor-subtle-border);
+}
+body.preferences_endpoint .tailor-engine-key-card.is-configured {
+  border-color: rgba(255, 179, 64, 0.35);
+}
+
+body.preferences_endpoint .tailor-engine-key-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+body.preferences_endpoint .tailor-engine-key-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+body.preferences_endpoint .tailor-engine-key-title {
+  font-size: 0.84rem;
+  font-weight: 650;
+  color: var(--tailor-fg);
+}
+
+body.preferences_endpoint .tailor-engine-key-status {
+  font-size: 0.7rem;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--tailor-bg-elev);
+  color: var(--tailor-crumb);
+  border: 1px solid var(--tailor-subtle-border);
+}
+body.preferences_endpoint .tailor-engine-key-status.is-on {
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.1);
+}
+html.theme-light body.preferences_endpoint .tailor-engine-key-status.is-on {
+  color: #047857;
+  border-color: rgba(4, 120, 87, 0.28);
+  background: rgba(4, 120, 87, 0.08);
+}
+@media (prefers-color-scheme: light) {
+  html.theme-auto body.preferences_endpoint .tailor-engine-key-status.is-on {
+    color: #047857;
+    border-color: rgba(4, 120, 87, 0.28);
+    background: rgba(4, 120, 87, 0.08);
+  }
+}
+
+body.preferences_endpoint .tailor-engine-key-docs {
+  font-size: 0.74rem;
+  color: var(--tailor-accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+body.preferences_endpoint .tailor-engine-key-docs:hover {
+  text-decoration: underline;
+}
+
+body.preferences_endpoint #main_preferences .tailor-engine-key-card p.tailor-engine-key-desc {
+  margin: 0 !important;
+  font-size: 0.76rem !important;
+  line-height: 1.4 !important;
+  color: var(--tailor-crumb) !important;
+}
+
+body.preferences_endpoint .tailor-engine-key-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+}
+
+body.preferences_endpoint #main_preferences input.tailor-eng-key-input,
+body.preferences_endpoint #main_preferences input.tailor-eng-filter-input {
+  flex: 1 1 130px !important;
+  min-width: 0 !important;
+  width: auto !important;
+  padding: 6px 10px !important;
+  font-size: 0.8rem !important;
+  border-radius: 8px !important;
+  background: var(--tailor-bg-elev) !important;
+  color: var(--tailor-fg) !important;
+  border: 1px solid var(--tailor-input-border) !important;
+}
+
+body.preferences_endpoint #main_preferences input.tailor-eng-filter-input {
+  flex: 0 1 120px !important;
+}
+
+body.preferences_endpoint .tailor-eng-save-key-btn,
+body.preferences_endpoint .tailor-eng-rm-key-btn {
+  padding: 6px 11px;
+  border-radius: 8px;
+  font-size: 0.78rem;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+body.preferences_endpoint .tailor-eng-save-key-btn {
+  background: var(--tailor-accent);
+  color: #161618;
+}
+body.preferences_endpoint .tailor-eng-save-key-btn:hover {
+  filter: brightness(1.06);
+}
+
+body.preferences_endpoint .tailor-eng-rm-key-btn {
+  background: transparent;
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.35);
+}
+body.preferences_endpoint .tailor-eng-rm-key-btn:hover {
+  background: rgba(248, 113, 113, 0.1);
+}
+
+body.preferences_endpoint table.table_engines.is-readonly input.checkbox-onoff[disabled] {
+  opacity: 0.65 !important;
+  cursor: default !important;
+  pointer-events: none !important;
+}
+body.preferences_endpoint table.table_engines.is-readonly th.name label {
+  cursor: default !important;
+}
+
+
 
 
 

@@ -35,10 +35,11 @@ Each plugin in `tailor` is modular—enable all four or pick only the pieces you
 - **Domain Ranking & Blocking (`searx.plugins.tailor.domains.SXNGPlugin`)**
   - Click the slider icon next to any search result to **Raise** (`2.5×` score), **Lower** (`0.3×` score), or **Block** a domain (automatically matching subdomains).
   - Manage, search, and bulk-add rules from the **Domains** modal in the header.
-- **Multi-Device Sync, Auth Gate & Custom `!bangs` (`searx.plugins.tailor.accounts.SXNGPlugin`)**
+- **Multi-Device Sync, Auth Gate & Shared Admin Controls (`searx.plugins.tailor.accounts.SXNGPlugin`)**
   - Self-contained SQLite account store (`scrypt` password hashes, rolling `HttpOnly` / `Secure` session cookies, and SQLite-backed brute-force rate limiting) for private, home-lab, Tailscale/VPN, or auth-gated internet deployments.
   - Optional default-deny **auth gate** (`SEARXNG_TAILOR_REQUIRE_AUTH=true`) locks search, autocomplete, image/favicon proxies, preferences, and AI behind `/login` while preserving `?q=...` URL-bar searches across sign-in.
-  - Syncs SearXNG preferences (respecting `preferences.lock` in `settings.yml`), domain ranking/block rules, Quick Answer & Assistant AI configuration, Assistant chat threads, Proofread presets & context, privacy-preserving daily search activity counters, and personal `!bang` shortcuts (`https://example.com/search?q=%s`) across desktop and mobile browsers.
+  - **Instance-wide shared search engines & API keys:** administrators (`SEARXNG_TAILOR_ADMINS`) curate enabled search engines centrally in *Preferences → Engines*—changes propagate immediately across all signed-in accounts and other admins, while non-admin users get a clean read-only engine list with `!bang` shortcuts intact. Admins can also add API keys for **Marginalia Search**, **Brave Search API**, **Exa**, and **Jina** directly in the UI without editing `settings.yml` or restarting containers.
+  - Syncs personal SearXNG preferences (respecting `preferences.lock` in `settings.yml`), domain ranking/block rules, Quick Answer & Assistant AI configuration, Assistant chat threads, Proofread presets & context, privacy-preserving daily search activity counters, and personal `!bang` shortcuts (`https://example.com/search?q=%s`) across desktop and mobile browsers.
 
 ## Quick Start (Docker Compose)
 
@@ -100,7 +101,7 @@ All settings have sensible defaults and can be overridden via container environm
 | `SEARXNG_TAILOR_ACCOUNTS_DB` | `/etc/searxng/accounts.db` | SQLite database path for synced accounts, preferences, domain rules, Assistant threads, and custom `!bangs`. |
 | `SEARXNG_TAILOR_REQUIRE_AUTH` | `false` | Set to `true` to enforce a default-deny `/login` gate across search, autocomplete, proxies, preferences, and AI. |
 | `SEARXNG_TAILOR_ALLOW_REGISTRATION` | `true` | Set to `false` after creating your accounts to lock down new sign-ups. |
-| `SEARXNG_TAILOR_ADMINS` | *(unset)* | Comma-separated usernames granted admin user-management controls inside **Account & Sync** (create users, reset passwords, delete users). |
+| `SEARXNG_TAILOR_ADMINS` | *(unset)* | Comma-separated usernames granted instance admin controls: user management inside **Account & Sync** plus shared search-engine toggles and live API-key engine configuration in *Preferences → Engines*. |
 | `SEARXNG_TAILOR_MIN_PASSWORD_LEN` | `8` (`4` when `REQUIRE_AUTH=false`) | Minimum character length required for new or updated account passwords. |
 | `SEARXNG_TAILOR_SESSION_DAYS` | `365` | Rolling session lifetime (in days) for signed-in devices. |
 | `SEARXNG_TAILOR_AI_CONFIG` | `/etc/searxng/ai_config.json` | Instance-level Quick Answer AI config file (used when `tailor.accounts` is disabled). |

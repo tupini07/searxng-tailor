@@ -440,10 +440,16 @@
         const nm = document.getElementById("tailor-profile-name");
         const admBadge = document.getElementById("tailor-admin-badge");
         const admSec = document.getElementById("tailor-admin-section");
+        const prefMeta = document.getElementById("tailor-sync-pref-meta");
         if (av) av.textContent = (data.username[0] || "").toUpperCase();
         if (nm) nm.textContent = data.username;
         if (admBadge) admBadge.hidden = !state.isAdmin;
         if (admSec) admSec.hidden = !state.isAdmin;
+        if (prefMeta) {
+          prefMeta.textContent = state.isAdmin
+            ? "Personal settings & shared engines"
+            : "Theme, language & layout auto-save";
+        }
         renderSearchStats(data.search_stats);
         renderBangsList();
         updateDomainSummary();
@@ -2631,5 +2637,146 @@
     if (resWrap) {
       obs.observe(resWrap, { attributes: true, attributeFilter: ["class"] });
     }
+  }
+
+  /* Preferences: Hash tab navigation, shared engine dirty tracking, and Admin API-Key Engines */
+  if (document.body.classList.contains("preferences_endpoint")) {
+    const applyPrefHash = () => {
+      const rawHash = (window.location.hash || "").replace(/^#/, "").trim();
+      if (!rawHash) return;
+      if (rawHash === "tab-engines" || rawHash === "engine-keys") {
+        const engTab = document.getElementById("tab-engines");
+        if (engTab instanceof HTMLInputElement) engTab.checked = true;
+        if (rawHash === "engine-keys") {
+          const panel = document.getElementById("tailor-engine-keys-panel");
+          const toggleBtn = document.getElementById("tailor-toggle-engine-keys");
+          if (panel) panel.hidden = false;
+          if (toggleBtn) toggleBtn.setAttribute("aria-expanded", "true");
+        }
+        return;
+      }
+      if (rawHash.startsWith("tab-")) {
+        const targetTab = document.getElementById(rawHash);
+        if (targetTab instanceof HTMLInputElement && targetTab.type === "radio") {
+          targetTab.checked = true;
+        }
+      }
+    };
+    applyPrefHash();
+    window.addEventListener("hashchange", applyPrefHash);
+
+    const sharedDirtyInput = document.getElementById("tailor-shared-dirty");
+    const markSharedEnginesDirty = () => {
+      if (sharedDirtyInput instanceof HTMLInputElement) {
+        sharedDirtyInput.value = "1";
+      }
+    };
+
+    document.addEventListener("change", (e) => {
+      const t = e.target;
+      if (t instanceof HTMLInputElement && t.name && t.name.startsWith("engine_")) {
+        markSharedEnginesDirty();
+      }
+    });
+
+    const keysPanel = document.getElementById("tailor-engine-keys-panel");
+    const keysToggleBtn = document.getElementById("tailor-toggle-engine-keys");
+    const keysMsgEl = document.getElementById("tailor-engine-keys-msg");
+
+    const showEngineKeyMsg = (text, isErr = false) => {
+      if (!keysMsgEl) return;
+      if (!text) {
+        keysMsgEl.hidden = true;
+        keysMsgEl.textContent = "";
+        keysMsgEl.classList.remove("is-error", "is-ok");
+        return;
+      }
+      keysMsgEl.textContent = text;
+      keysMsgEl.classList.toggle("is-error", isErr);
+      keysMsgEl.classList.toggle("is-ok", !isErr);
+      keysMsgEl.hidden = false;
+    };
+
+    if (keysToggleBtn && keysPanel) {
+      keysToggleBtn.addEventListener("click", () => {
+        const nextHidden = !keysPanel.hidden;
+        keysPanel.hidden = nextHidden;
+        keysToggleBtn.setAttribute("aria-expanded", nextHidden ? "false" : "true");
+      });
+    }
+
+    const submitEngineKeyAction = async (payload, triggerBtn) => {
+      showEngineKeyMsg("");
+      if (triggerBtn) triggerBtn.disabled = true;
+      try {
+        const res = await fetch("/tailor/admin/engines", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Tailor-Sync": "1" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showEngineKeyMsg(data.error || "Could not update engine configuration", true);
+          if (triggerBtn) triggerBtn.disabled = false;
+          return;
+        }
+        if (window.location.hash !== "#tab-engines") {
+          window.history.replaceState(null, "", `${window.location.pathname}#tab-engines`);
+        }
+        window.location.reload();
+      } catch (_) {
+        showEngineKeyMsg("Network error — please try again", true);
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
+    };
+
+    document.addEventListener("click", (e) => {
+      if (e.target.closest(".enable-all-engines, .disable-all-engines")) {
+        markSharedEnginesDirty();
+        return;
+      }
+
+      const saveBtn = e.target.closest("[data-save-eng-key]");
+      if (saveBtn) {
+        e.preventDefault();
+        const engName = saveBtn.getAttribute("data-save-eng-key") || "";
+        const card = saveBtn.closest("[data-managed-engine]");
+        const keyInp = card?.querySelector("[data-eng-key]");
+        const filterInp = card?.querySelector("[data-eng-filter]");
+        const apiKey = (keyInp?.value || "").trim();
+        const payload = { action: "set_key", engine: engName, enable: true };
+        if (apiKey) payload.api_key = apiKey;
+        if (filterInp) payload.filter_name = (filterInp.value || "").trim();
+        submitEngineKeyAction(payload, saveBtn);
+        return;
+      }
+
+      const rmBtn = e.target.closest("[data-remove-eng-key]");
+      if (rmBtn) {
+        e.preventDefault();
+        const engName = rmBtn.getAttribute("data-remove-eng-key") || "";
+        if (!window.confirm(`Remove saved API key and deactivate ${engName}?`)) return;
+        submitEngineKeyAction({ action: "remove_key", engine: engName }, rmBtn);
+        return;
+      }
+
+      const resetBtn = e.target.closest("#tailor-reset-shared-engines");
+      if (resetBtn) {
+        e.preventDefault();
+        if (!window.confirm("Reset shared instance engines to server settings.yml defaults for all users?")) return;
+        submitEngineKeyAction({ action: "reset_defaults" }, resetBtn);
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      const t = e.target;
+      if (!(t instanceof HTMLInputElement)) return;
+      if (!t.hasAttribute("data-eng-key") && !t.hasAttribute("data-eng-filter")) return;
+      e.preventDefault();
+      const card = t.closest("[data-managed-engine]");
+      const saveBtn = card?.querySelector("[data-save-eng-key]");
+      if (saveBtn instanceof HTMLButtonElement) saveBtn.click();
+    });
   }
 })();
