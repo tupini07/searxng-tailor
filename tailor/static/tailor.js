@@ -582,7 +582,7 @@
   const persistAppearance = async (style) => {
     applyAppearanceDom(style);
     try {
-      await fetch(apiUrl("tailor/appearance"), {
+      await fetch("/tailor/appearance", {
         method: "POST",
         credentials: "same-origin",
         headers: {
