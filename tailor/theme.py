@@ -8,6 +8,7 @@ templates, and serves Tailor's CSS palettes and client script directly.
 
 import datetime
 import fcntl
+import functools
 import hashlib
 import html
 import json
@@ -16,7 +17,7 @@ from pathlib import Path
 import re
 import shutil
 import typing as t
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import flask
 from flask_babel import gettext
@@ -37,6 +38,154 @@ TEXT_SUFFIXES = frozenset({".html", ".xsl", ".svg", ".json", ".txt"})
 SIMPLE_REF_RE = re.compile(r'(?<!themes/)(["\'])simple/')
 _BG_VAR_RE = re.compile(r"--tailor-bg\s*:\s*(#[0-9a-fA-F]{3,8})")
 _RULE_BLOCK_RE = re.compile(r"([^{}]+)\{([^{}]*)\}", re.DOTALL)
+
+TAILOR_FAVICON_RESOLVER_FQN = "searx.plugins.tailor.theme.tailor_favicon_resolver"
+TAILOR_FAVICON_CACHE_VER_KEY = "TAILOR_FAVICON_RESOLVER_V1"
+_CC_SLD_PREFIXES = frozenset(
+    {
+        "ac",
+        "co",
+        "com",
+        "edu",
+        "go",
+        "gob",
+        "gov",
+        "ltd",
+        "me",
+        "mil",
+        "ne",
+        "net",
+        "nic",
+        "or",
+        "org",
+        "plc",
+        "res",
+        "sch",
+    }
+)
+_MULTI_TENANT_FAVICON_HOSTS = frozenset(
+    {
+        "angelfire.com",
+        "appspot.com",
+        "azurewebsites.net",
+        "blogspot.com",
+        "carrd.co",
+        "cloudfront.net",
+        "codeberg.page",
+        "ctrl-c.club",
+        "firebaseapp.com",
+        "fly.dev",
+        "geocities.ws",
+        "github.io",
+        "githubusercontent.com",
+        "gitlab.io",
+        "herokuapp.com",
+        "itch.io",
+        "medium.com",
+        "neocities.org",
+        "netlify.app",
+        "notion.site",
+        "onrender.com",
+        "pages.dev",
+        "s3.amazonaws.com",
+        "sourceforge.io",
+        "sourceforge.net",
+        "substack.com",
+        "tilde.club",
+        "tilde.team",
+        "tripod.com",
+        "tumblr.com",
+        "vercel.app",
+        "web.app",
+        "wordpress.com",
+        "workers.dev",
+    }
+)
+
+
+def _normalize_favicon_authority(authority: str) -> str:
+    s = str(authority or "").strip().lower().rstrip(".")
+    if not s or "/" in s or any(ch.isspace() for ch in s):
+        return ""
+    if ":" in s and not s.startswith("["):
+        s = s.split(":", 1)[0]
+    if s.startswith("www.") and "." in s[4:]:
+        s = s[4:]
+    return s
+
+
+def _parent_favicon_domains(host: str) -> list[str]:
+    out: list[str] = []
+    cur = host
+    for _ in range(2):
+        if cur.count(".") < 2:
+            break
+        parent = cur.split(".", 1)[1]
+        if "." not in parent or parent in _MULTI_TENANT_FAVICON_HOSTS:
+            break
+        parts = parent.split(".")
+        if len(parts) == 2 and len(parts[1]) == 2 and parts[0] in _CC_SLD_PREFIXES:
+            break
+        out.append(parent)
+        cur = parent
+    return out
+
+
+def _detect_favicon_mime(data: bytes) -> str | None:
+    if not data or len(data) < 42 or len(data) > 65536:
+        return None
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith((b"\x00\x00\x01\x00", b"\x00\x00\x02\x00")):
+        return "image/x-icon"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    head = data[:512].lstrip().lower()
+    if (head.startswith(b"<svg") or head.startswith(b"<?xml")) and b"<svg" in head:
+        return "image/svg+xml"
+    return None
+
+
+def _fetch_favicon_candidate(url: str, hop_timeout: float) -> tuple[bytes | None, str | None]:
+    from searx import network
+
+    try:
+        resp = network.get(url, raise_for_httperror=False, timeout=hop_timeout)
+    except Exception:
+        return (None, None)
+    if not resp or resp.status_code != 200 or not resp.content:
+        return (None, None)
+    raw_ct = str(resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+    if raw_ct and raw_ct.startswith(("text/html", "text/plain", "application/json")):
+        return (None, None)
+    mime = _detect_favicon_mime(resp.content)
+    if mime is None:
+        return (None, None)
+    return (resp.content, mime)
+
+
+def tailor_favicon_resolver(domain: str, timeout: int = 3) -> tuple[bytes | None, str | None]:
+    """Multi-source favicon resolver (DuckDuckGo /ip3 -> Google faviconV2 -> org parent)."""
+    bare = _normalize_favicon_authority(domain)
+    if not bare:
+        return (None, None)
+    hop_timeout = min(max(float(timeout or 3), 1.5), 3.5)
+    for cand in (bare, *_parent_favicon_domains(bare)):
+        data, mime = _fetch_favicon_candidate(f"https://icons.duckduckgo.com/ip3/{cand}.ico", hop_timeout)
+        if data is not None and mime is not None:
+            return (data, mime)
+        g_url = (
+            "https://t1.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON"
+            f"&fallback_opts=TYPE,SIZE,URL&url=https://{cand}&size=32"
+        )
+        data, mime = _fetch_favicon_candidate(g_url, hop_timeout)
+        if data is not None and mime is not None:
+            return (data, mime)
+    return (None, None)
 
 
 def _extract_palette_bg_colors(css_bytes: bytes) -> dict[str, str]:
@@ -980,20 +1129,136 @@ class SXNGPlugin(Plugin):
             theme_set = frozenset(theme_names)
 
             try:
+                from searx import favicons as favicons_pkg
+                from searx.favicons import cache as favicon_cache_mod
                 from searx.favicons import proxy as favicon_proxy_mod
+
+                empty_fav_path = ICONS_DIR / "empty_favicon.svg"
+                empty_fav_bytes = empty_fav_path.read_bytes() if empty_fav_path.is_file() else b""
+                empty_fav_etag = (
+                    hashlib.sha256(empty_fav_bytes).hexdigest()[:16] if empty_fav_bytes else "tailor-empty"
+                )
 
                 cfg_cls = type(favicon_proxy_mod.CFG)
                 orig_cls_favicon = cfg_cls.favicon
 
                 def _tailor_cls_favicon(cfg_self: t.Any, **replacements: t.Any):
+                    if replacements.get("theme") in theme_set and empty_fav_path.is_file():
+                        return empty_fav_path, "image/svg+xml"
                     path, mime = orig_cls_favicon(cfg_self, **replacements)
                     if not path.is_file() and replacements.get("theme") in theme_set:
                         return orig_cls_favicon(cfg_self, **{**replacements, "theme": "simple"})
                     return path, mime
 
                 cfg_cls.favicon = _tailor_cls_favicon  # type: ignore[method-assign]
+                favicon_proxy_mod.DEFAULT_FAVICON_URL.clear()
+
+                resolver_map = favicon_proxy_mod.CFG.resolver_map
+                resolver_map["tailor"] = TAILOR_FAVICON_RESOLVER_FQN
+                if "duckduckgo" in resolver_map:
+                    resolver_map["duckduckgo"] = TAILOR_FAVICON_RESOLVER_FQN
+
+                cache_obj = getattr(favicon_cache_mod, "CACHE", None)
+                cache_cfg = getattr(cache_obj, "cfg", None)
+                if cache_cfg is not None and hasattr(cache_cfg, "BLOB_MAX_BYTES"):
+                    if int(cache_cfg.BLOB_MAX_BYTES or 0) < 65536:
+                        cache_cfg.BLOB_MAX_BYTES = 65536
+
+                if cache_obj is not None and hasattr(cache_obj, "properties") and hasattr(cache_obj, "connect"):
+                    try:
+                        conn = cache_obj.connect()
+                        try:
+                            if cache_obj.properties(TAILOR_FAVICON_CACHE_VER_KEY) != "1":
+                                with conn:
+                                    conn.execute(
+                                        "DELETE FROM blob_map WHERE sha256 = ?",
+                                        (favicon_cache_mod.FALLBACK_ICON,),
+                                    )
+                                cache_obj.properties.set(TAILOR_FAVICON_CACHE_VER_KEY, "1")
+                        finally:
+                            conn.close()
+                    except Exception:
+                        self.log.warning("Failed to clear stale fallback favicons", exc_info=True)
+
+                @functools.lru_cache(maxsize=4096)
+                def _cached_favicon_proxy_url(proxy_path: str, secret_key: str, host: str) -> str:
+                    sig = webutils.new_hmac(secret_key, host.encode("utf-8"))
+                    return f"{proxy_path}?{urlencode({'authority': host, 'h': sig})}"
+
+                def _tailor_favicon_url(authority: str) -> str:
+                    host = _normalize_favicon_authority(authority)
+                    if not host:
+                        return ""
+                    rmap = favicon_proxy_mod.CFG.resolver_map
+                    if not rmap:
+                        return ""
+                    if flask.has_request_context() and hasattr(sxng_request, "preferences"):
+                        resolver = str(sxng_request.preferences.get_value("favicon_resolver") or "")
+                        if not resolver or resolver not in rmap:
+                            return ""
+                        proxy_path = flask.url_for("favicon_proxy")
+                    else:
+                        proxy_path = "/favicon_proxy"
+                    return _cached_favicon_proxy_url(proxy_path, favicon_proxy_mod.CFG.secret_key, host)
+
+                def _tailor_favicon_proxy():
+                    raw_auth = str(sxng_request.args.get("authority") or "")
+                    if not raw_auth or "/" in raw_auth:
+                        return "", 400
+                    if not webutils.is_hmac_of(
+                        favicon_proxy_mod.CFG.secret_key,
+                        raw_auth.encode("utf-8"),
+                        str(sxng_request.args.get("h") or ""),
+                    ):
+                        return "", 400
+                    resolver = str(sxng_request.preferences.get_value("favicon_resolver") or "")
+                    if not resolver or resolver not in favicon_proxy_mod.CFG.resolver_map:
+                        return "", 400
+
+                    norm_auth = _normalize_favicon_authority(raw_auth) or raw_auth
+                    data, mime = favicon_proxy_mod.search_favicon(resolver, norm_auth)
+                    hit_max_age = max(int(getattr(favicon_proxy_mod.CFG, "max_age", 604800) or 604800), 604800)
+                    miss_max_age = min(hit_max_age, 604800)
+
+                    if data is not None and mime is not None:
+                        etag = hashlib.sha256(data).hexdigest()[:16]
+                        cache_hdr = f"private, max-age={hit_max_age}, immutable"
+                        if flask.request.if_none_match and etag in flask.request.if_none_match:
+                            r304 = flask.Response(status=304)
+                            r304.set_etag(etag)
+                            r304.headers["Cache-Control"] = cache_hdr
+                            return r304
+                        resp = flask.Response(data, mimetype=mime)
+                        resp.set_etag(etag)
+                        resp.headers["Cache-Control"] = cache_hdr
+                        return resp
+
+                    theme = str(sxng_request.preferences.get_value("theme") or "")
+                    miss_hdr = f"private, max-age={miss_max_age}, immutable"
+                    if theme in theme_set and empty_fav_bytes:
+                        if flask.request.if_none_match and empty_fav_etag in flask.request.if_none_match:
+                            r304 = flask.Response(status=304)
+                            r304.set_etag(empty_fav_etag)
+                            r304.headers["Cache-Control"] = miss_hdr
+                            return r304
+                        resp = flask.Response(empty_fav_bytes, mimetype="image/svg+xml")
+                        resp.set_etag(empty_fav_etag)
+                        resp.headers["Cache-Control"] = miss_hdr
+                        return resp
+
+                    fav, mimetype = favicon_proxy_mod.CFG.favicon(theme=theme)
+                    resp = flask.send_from_directory(fav.parent, fav.name, mimetype=mimetype)
+                    resp.headers["Cache-Control"] = miss_hdr
+                    return resp
+
+                favicon_proxy_mod.favicon_url = _tailor_favicon_url
+                favicons_pkg.favicon_url = _tailor_favicon_url
+                favicon_proxy_mod.favicon_proxy = _tailor_favicon_proxy
+                favicons_pkg.favicon_proxy = _tailor_favicon_proxy
+                if "favicon_proxy" in app.view_functions:
+                    app.view_functions["favicon_proxy"] = _tailor_favicon_proxy
             except Exception:
-                self.log.warning("Favicon fallback hook failed", exc_info=True)
+                self.log.warning("Favicon resolver/cache hook failed", exc_info=True)
 
             def _tailor_custom_url_for(endpoint: str, **values: t.Any) -> str:
                 if endpoint == "static" and values.get("filename"):

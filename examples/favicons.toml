@@ -5,15 +5,15 @@ cfg_schema = 1
 db_url = "/var/cache/searxng/faviconcache.db"
 HOLD_TIME = 5184000
 LIMIT_TOTAL_BYTES = 52428800
-BLOB_MAX_BYTES = 40960
+BLOB_MAX_BYTES = 65536
 MAINTENANCE_MODE = "auto"
 MAINTENANCE_PERIOD = 600
 
 [favicons.proxy]
-max_age = 604800
+max_age = 5184000
 
 [favicons.proxy.resolver_map]
-"duckduckgo" = " searx.favicons.resolvers.duckduckgo"
-"everything" = "searx.favicons.resolvers.everything"
+"tailor" = "searx.plugins.tailor.theme.tailor_favicon_resolver"
+"duckduckgo" = "searx.plugins.tailor.theme.tailor_favicon_resolver"
 "google" = "searx.favicons.resolvers.google"
 "yandex" = "searx.favicons.resolvers.yandex"
