@@ -13,15 +13,18 @@
 {% include '__TAILOR_THEME__/search.html' %}
 
 {% set is_videos_tab = (selected_categories and selected_categories|count == 1 and 'videos' in selected_categories) %}
+{% set is_images_tab = (selected_categories and selected_categories|count == 1 and 'images' in selected_categories) %}
 {% set display_results = results | tailor_prepare_results(is_videos_tab, selected_categories) %}
 {% if is_videos_tab %}
   {% set only_template = 'only_template_videos' %}
+{% elif is_images_tab %}
+  {% set only_template = 'only_template_images' %}
 {% elif display_results and display_results|map(attribute='template')|unique|list|count == 1 and display_results[0]['template'] != 'videos.html' %}
   {% set only_template = 'only_template_' + display_results[0]['template']|default('default')|replace('.html', '') %}
 {% else %}
   {% set only_template = '' %}
 {% endif %}
-{% set has_side = (infoboxes and infoboxes|count > 0) and not is_videos_tab %}
+{% set has_side = (infoboxes and infoboxes|count > 0) and not is_videos_tab and not is_images_tab %}
 
 <div id="results" class="{{ only_template }} {% if has_side %}tailor-has-sidebar{% else %}tailor-no-sidebar{% endif %}">
   {%- if answers -%}
@@ -81,6 +84,15 @@
         {% endfor %}
       </div>
       {% endif %}
+    {% elif only_template == 'only_template_images' %}
+      {% if display_results %}
+      <div class="tailor-images-grid">
+        {% for result in display_results %}
+          {% set index = loop.index %}
+          {% include get_result_template('__TAILOR_THEME__', 'images.html') %}
+        {% endfor %}
+      </div>
+      {% endif %}
     {% else %}
       {% for result in display_results %}
         {% if result.open_group and not only_template %}
@@ -103,7 +115,7 @@
         {% endif %}
       {% endfor %}
     {% endif %}
-    {% if not results and not answers %}
+    {% if not display_results and not answers %}
       {% include '__TAILOR_THEME__/messages/no_results.html' %}
     {% endif %}
 
@@ -111,7 +123,7 @@
       {% include '__TAILOR_THEME__/elements/suggestions.html' %}
     {% endif %}
 
-    {% if paging and results|count > 0 %}
+    {% if paging and display_results|count > 0 %}
     <nav id="pagination" role="navigation">
       {% if pageno > 1 %}
         <form method="{{ method }}" action="{{ url_for('search') }}" class="previous_page">

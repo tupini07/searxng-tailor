@@ -324,9 +324,97 @@ _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _VIMEO_PATH_RE = re.compile(r"^/(\d{6,12})(?:/[0-9a-fA-F]+)?/?$")
 _TWITCH_VOD_RE = re.compile(r"^/videos/(\d+)/?$")
 _DM_ID_RE = re.compile(r"^[A-Za-z0-9]+$")
+_IMG_DIM_RE = re.compile(r"(\d{2,5})\s*[x×X*]\s*(\d{2,5})")
+_WIKIMEDIA_THUMB_RE = re.compile(
+    r"^https?://upload\.wikimedia\.org/wikipedia/([^/]+)/thumb/([^/]+/[^/]+/[^/?#]+)/\d+px-[^/?#]+$",
+    re.IGNORECASE,
+)
+_WIKIMEDIA_ORIG_RE = re.compile(
+    r"^https?://upload\.wikimedia\.org/wikipedia/([^/]+)/([^/]+/[^/]+/[^/?#]+)$",
+    re.IGNORECASE,
+)
 _SNIPPET_ABS_DATE_RE = re.compile(
     r"^\s*([A-Z][a-z]{2,8}\s+\d{1,2},\s+\d{4})\s*(?:\.\.\.|…|[-–—·])",
 )
+
+
+def _parse_image_dims(val: t.Any) -> tuple[int, int] | None:
+    if not val:
+        return None
+    m = _IMG_DIM_RE.search(str(val))
+    if not m:
+        return None
+    w, h = int(m.group(1)), int(m.group(2))
+    if w <= 0 or h <= 0:
+        return None
+    return (w, h)
+
+
+def _format_tailor_image_res(val: t.Any) -> str:
+    dims = _parse_image_dims(val)
+    if not dims:
+        return ""
+    return f"{dims[0]} × {dims[1]}"
+
+
+def _format_tailor_image_ar(val: t.Any) -> str:
+    dims = _parse_image_dims(val)
+    if not dims:
+        return ""
+    ar = max(0.58, min(2.75, dims[0] / dims[1]))
+    return f"{ar:.3f}"
+
+
+def _canonical_image_key(img_src: str) -> str:
+    raw = (img_src or "").strip()
+    if not raw:
+        return ""
+    m_thumb = _WIKIMEDIA_THUMB_RE.match(raw)
+    if m_thumb:
+        return f"wikimedia:{m_thumb.group(1).lower()}:{m_thumb.group(2).lower()}"
+    m_orig = _WIKIMEDIA_ORIG_RE.match(raw)
+    if m_orig and "/thumb/" not in raw.lower():
+        return f"wikimedia:{m_orig.group(1).lower()}:{m_orig.group(2).lower()}"
+    try:
+        p = urlparse(raw)
+        host = (p.netloc or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        if host and p.path:
+            return f"img:{host}{p.path}" + (f"?{p.query}" if p.query else "")
+    except Exception:
+        pass
+    return raw
+
+
+def _image_quality_score(r: t.Any) -> tuple[int, int]:
+    dims = _parse_image_dims(_get_result_field(r, "resolution", ""))
+    area = (dims[0] * dims[1]) if dims else 0
+    img_src = str(_get_result_field(r, "img_src", "") or "")
+    is_non_thumb = 0 if "/thumb/" in img_src.lower() else 1
+    return (area, is_non_thumb)
+
+
+def _dedupe_image_results(items: list[t.Any]) -> list[t.Any]:
+    out: list[t.Any] = []
+    key_to_out_idx: dict[str, int] = {}
+    for r in items:
+        tpl = str(_get_result_field(r, "template", "") or "")
+        if tpl != "images.html":
+            out.append(r)
+            continue
+        img_src = str(_get_result_field(r, "img_src", "") or _get_result_field(r, "url", "") or "")
+        key = _canonical_image_key(img_src)
+        if not key:
+            out.append(r)
+            continue
+        prev_idx = key_to_out_idx.get(key)
+        if prev_idx is None:
+            key_to_out_idx[key] = len(out)
+            out.append(r)
+        elif _image_quality_score(r) > _image_quality_score(out[prev_idx]):
+            out[prev_idx] = r
+    return out
 _SNIPPET_REL_DATE_RE = re.compile(
     r"^\s*(\d+\s+(?:sec(?:ond)?|min(?:ute)?|hr|hour|day|wk|week|mo|month|yr|year)s?\s+ago)\s*(?:\.\.\.|…|[-–—·])",
     re.IGNORECASE,
@@ -493,6 +581,8 @@ def _prepare_tailor_results(
         return items
 
     cats = list(selected_categories or [])
+    if cats and "images" in cats and len(cats) == 1:
+        return _dedupe_image_results(items)
     if cats and "general" not in cats:
         return items
 
@@ -940,6 +1030,8 @@ class SXNGPlugin(Plugin):
             app.jinja_env.filters["tailor_views"] = _format_tailor_views
             app.jinja_env.filters["tailor_video_provider"] = _format_tailor_video_provider
             app.jinja_env.filters["tailor_video_title"] = _format_tailor_video_title
+            app.jinja_env.filters["tailor_image_res"] = _format_tailor_image_res
+            app.jinja_env.filters["tailor_image_ar"] = _format_tailor_image_ar
             app.jinja_env.filters["tailor_prepare_results"] = _prepare_tailor_results
 
             simple_img_dir = os.path.join(app.root_path, webapp.settings["ui"]["static_path"], "themes", "simple", "img")

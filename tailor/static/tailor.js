@@ -2545,4 +2545,91 @@
       closeVideoModal();
     }
   });
+
+  /* Justified Image Gallery & Instant Detail Preloader */
+  const clampImgAr = (w, h) => Math.min(2.75, Math.max(0.58, w / h)).toFixed(3);
+
+  const syncThumbAspect = (img) => {
+    if (!img || !(img.naturalWidth > 0 && img.naturalHeight > 0)) return;
+    const art = img.closest("article.result-images");
+    if (!art || art.getAttribute("data-has-ar") === "1") return;
+    art.style.setProperty("--img-ar", clampImgAr(img.naturalWidth, img.naturalHeight));
+    art.setAttribute("data-has-ar", "1");
+  };
+
+  window.addEventListener(
+    "load",
+    (e) => {
+      const t = e.target;
+      if (t instanceof HTMLImageElement && t.classList.contains("image_thumbnail")) {
+        syncThumbAspect(t);
+      }
+    },
+    true,
+  );
+
+  window.addEventListener(
+    "error",
+    (e) => {
+      const t = e.target;
+      if (!(t instanceof HTMLImageElement) || !t.classList.contains("image_thumbnail")) return;
+      const art = t.closest("article.result-images");
+      if (!art) return;
+      const fb = t.getAttribute("data-fallback-src");
+      if (fb && t.getAttribute("data-tried-fallback") !== "1") {
+        e.stopImmediatePropagation();
+        t.setAttribute("data-tried-fallback", "1");
+        t.src = fb;
+        return;
+      }
+      e.stopImmediatePropagation();
+      art.hidden = true;
+    },
+    true,
+  );
+
+  document.querySelectorAll("article.result-images img.image_thumbnail").forEach((img) => {
+    if (img.complete) {
+      if (img.naturalWidth > 0) syncThumbAspect(img);
+      else {
+        const fb = img.getAttribute("data-fallback-src");
+        if (fb && img.getAttribute("data-tried-fallback") !== "1") {
+          img.setAttribute("data-tried-fallback", "1");
+          img.src = fb;
+        }
+      }
+    }
+  });
+
+  const preloadSelectedDetailImage = () => {
+    const resultsEl = document.getElementById("results");
+    if (!resultsEl || !resultsEl.classList.contains("image-detail-open")) return;
+    const sel = resultsEl.querySelector("article.result-images[data-vim-selected]");
+    if (!sel) return;
+    const detailImg = sel.querySelector(".result-images-source img");
+    if (!detailImg) return;
+    const fullSrc = detailImg.getAttribute("data-src");
+    if (!fullSrc) return;
+    detailImg.removeAttribute("data-src");
+    detailImg.closest(".result-images-source")?.classList.add("is-loading-hi");
+    const hi = new Image();
+    hi.onload = () => {
+      detailImg.src = fullSrc;
+      detailImg.closest(".result-images-source")?.classList.remove("is-loading-hi");
+    };
+    hi.onerror = () => {
+      detailImg.closest(".result-images-source")?.classList.remove("is-loading-hi");
+    };
+    hi.src = fullSrc;
+  };
+
+  const imgGridEl = document.querySelector(".tailor-images-grid, .template_group_images");
+  if (imgGridEl && typeof MutationObserver !== "undefined") {
+    const obs = new MutationObserver(() => preloadSelectedDetailImage());
+    obs.observe(imgGridEl, { subtree: true, attributes: true, attributeFilter: ["data-vim-selected"] });
+    const resWrap = document.getElementById("results");
+    if (resWrap) {
+      obs.observe(resWrap, { attributes: true, attributeFilter: ["class"] });
+    }
+  }
 })();

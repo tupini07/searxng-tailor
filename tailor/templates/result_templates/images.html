@@ -1,0 +1,114 @@
+{%- macro _target(new_tab=False) -%}
+  {%- if new_tab %} target="_blank" rel="noopener noreferrer"
+  {%- else %} rel="noreferrer"
+  {%- endif -%}
+{%- endmacro -%}
+{%- set raw_netloc = (result.parsed_url.netloc or '') | lower -%}
+{%- set clean_host = raw_netloc[4:] if raw_netloc.startswith('www.') else raw_netloc -%}
+{%- set clean_title = (result.title or '') | striptags | trim -%}
+{%- set clean_snippet = (result.content or '') | striptags | trim -%}
+{%- set clean_res = result.resolution | tailor_image_res -%}
+{%- set img_ar = result.resolution | tailor_image_ar -%}
+{%- set fmt_upper = (result.img_format or '') | trim | upper -%}
+{%- set full_src = image_proxify(result.img_src) -%}
+{%- set thumb_src = image_proxify(result.thumbnail_src) if result.thumbnail_src else full_src -%}
+{%- set fav_src = favicon_url(result.parsed_url.netloc) if (favicon_resolver != "" and result.parsed_url.netloc) else "" -%}
+<article class="result result-images{% if result['category'] %} category-{{ result['category'] }}{% endif %}" data-domain="{{ clean_host|e }}" data-has-ar="{{ '1' if img_ar else '0' }}" style="--img-ar: {{ img_ar or '1.48' }};">
+  <a class="tailor-img-tile"{{ _target(results_on_new_tab) }} href="{{ result.img_src }}">
+    <img class="image_thumbnail" src="{{ thumb_src }}"{% if result.thumbnail_src and thumb_src != full_src %} data-fallback-src="{{ full_src }}"{% endif %} alt="{{ clean_title|e }}" loading="lazy">
+    {%- if fmt_upper in ('GIF', 'SVG') -%}
+      <span class="tailor-img-fmt-badge">{{ fmt_upper }}</span>
+    {%- endif -%}
+    <span class="tailor-img-hover" aria-hidden="true">
+      {%- if clean_res -%}
+        <span class="tailor-img-res">{{ clean_res }}</span>
+      {%- endif -%}
+      <span class="tailor-img-caption">
+        {%- if clean_title -%}
+          <span class="tailor-img-title">{{ clean_title }}</span>
+        {%- endif -%}
+        {%- if clean_host -%}
+          <span class="tailor-img-domain">
+            {%- if fav_src -%}<img class="tailor-img-fav" width="13" height="13" loading="lazy" src="{{ fav_src }}" alt="">{%- endif -%}
+            <span>{{ clean_host }}</span>
+          </span>
+        {%- endif -%}
+      </span>
+    </span>
+  </a>
+
+  <div class="detail swipe-horizontal">
+    <div class="tailor-img-detail-bar">
+      <a class="tailor-img-detail-site"{{ _target(results_on_new_tab) }} href="{{ result.url }}">
+        {%- if fav_src -%}
+          <img class="tailor-img-fav" width="16" height="16" loading="lazy" src="{{ fav_src }}" alt="">
+        {%- endif -%}
+        <span>{{ clean_host or _('Source') }}</span>
+      </a>
+      <div class="tailor-img-detail-nav">
+        {%- if clean_host and (tailor_has_domains | default(true)) -%}
+          <button type="button" class="tailor-domain-btn tailor-img-detail-dombtn hide_if_nojs" data-domain="{{ clean_host|e }}" title="Rank or block {{ clean_host|e }}" aria-label="Domain options for {{ clean_host|e }}">
+            <svg class="tailor-icon-sliders" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <line x1="3" y1="5.5" x2="17" y2="5.5"/><circle cx="7.5" cy="5.5" r="1.8" fill="var(--tailor-bg-elev, #212226)"/>
+              <line x1="3" y1="10" x2="17" y2="10"/><circle cx="13" cy="10" r="1.8" fill="var(--tailor-bg-elev, #212226)"/>
+              <line x1="3" y1="14.5" x2="17" y2="14.5"/><circle cx="8.5" cy="14.5" r="1.8" fill="var(--tailor-bg-elev, #212226)"/>
+            </svg>
+            <svg class="tailor-icon-boosted" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12.5 3.5l4 4-4.5 4.5-1 3.5-3.5-3.5-4 4m6-9.5L12.5 3.5z"/>
+            </svg>
+          </button>
+        {%- endif -%}
+        <a class="result-detail-previous" href="#" title="{{ _('Previous image') }}" aria-label="{{ _('Previous image') }}">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 4.5L7 10l5.5 5.5"/></svg>
+        </a>
+        <a class="result-detail-next" href="#" title="{{ _('Next image') }}" aria-label="{{ _('Next image') }}">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 4.5L13 10l-5.5 5.5"/></svg>
+        </a>
+        <a class="result-detail-close" href="#" title="{{ _('Close') }}" aria-label="{{ _('Close') }}">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>
+        </a>
+      </div>
+    </div>
+
+    <a class="result-images-source"{{ _target(results_on_new_tab) }} href="{{ result.img_src }}">
+      <img src="{{ thumb_src }}" data-src="{{ full_src }}" alt="{{ clean_title|e }}">
+    </a>
+
+    <div class="result-images-labels">
+      <h4 class="tailor-img-detail-title">
+        <a{{ _target(results_on_new_tab) }} href="{{ result.url }}">{{ clean_title or clean_host or result.url }}</a>
+      </h4>
+      {%- if clean_snippet and clean_snippet != clean_title -%}
+        <p class="tailor-img-detail-desc">{{ clean_snippet }}</p>
+      {%- endif -%}
+
+      {%- if clean_res or fmt_upper or result.filesize or result.author or result.source -%}
+        <div class="tailor-img-detail-chips">
+          {%- if clean_res -%}<span class="tailor-img-chip">{{ clean_res }}</span>{%- endif -%}
+          {%- if fmt_upper -%}<span class="tailor-img-chip">{{ fmt_upper }}</span>{%- endif -%}
+          {%- if result.filesize -%}<span class="tailor-img-chip">{{ result.filesize }}</span>{%- endif -%}
+          {%- if result.author -%}<span class="tailor-img-chip">{{ result.author }}</span>{%- endif -%}
+          {%- if result.source and result.source != result.author -%}<span class="tailor-img-chip">{{ result.source }}</span>{%- endif -%}
+        </div>
+      {%- endif -%}
+
+      <div class="tailor-img-detail-actions">
+        <a class="tailor-img-btn tailor-img-btn-primary"{{ _target(results_on_new_tab) }} href="{{ result.url }}">
+          <span>{{ _('Visit page') }}</span>
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5"/><path d="M6 5h5v5"/></svg>
+        </a>
+        <a class="tailor-img-btn"{{ _target(results_on_new_tab) }} href="{{ result.img_src }}">
+          <span>{{ _('Open image') }}</span>
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><circle cx="5.6" cy="6.2" r="1.1"/><path d="M2.5 11.5l3.4-3.1 2.5 2.3 2.1-1.9 3 2.7"/></svg>
+        </a>
+        {%- for ref in result.formats -%}
+          <a class="tailor-img-btn"{{ _target(results_on_new_tab) }} href="{{ ref.url }}">{{ ref.label }}</a>
+        {%- endfor -%}
+      </div>
+
+      {%- if result.engines -%}
+        <div class="tailor-img-detail-engines">{{ ", ".join(result.engines) }}</div>
+      {%- endif -%}
+    </div>
+  </div>
+</article>
