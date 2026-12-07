@@ -17,7 +17,7 @@
 {% else %}
   {% set only_template = '' %}
 {% endif %}
-{% set has_side = (infoboxes and infoboxes|count > 0) or (suggestions and suggestions|count > 0) %}
+{% set has_side = (infoboxes and infoboxes|count > 0) %}
 
 <div id="results" class="{{ only_template }} {% if has_side %}tailor-has-sidebar{% else %}tailor-no-sidebar{% endif %}">
   {%- if answers -%}
@@ -78,6 +78,10 @@
       {% include '__TAILOR_THEME__/messages/no_results.html' %}
     {% endif %}
 
+    {% if suggestions %}
+      {% include '__TAILOR_THEME__/elements/suggestions.html' %}
+    {% endif %}
+
     {% if paging and results|count > 0 %}
     <nav id="pagination" role="navigation">
       {% if pageno > 1 %}
@@ -113,16 +117,11 @@
 
   {% if has_side %}
   <div id="sidebar">
-    {%- if infoboxes -%}
-      <div id="infoboxes">
-        {%- for infobox in infoboxes -%}
-          {%- include '__TAILOR_THEME__/elements/infobox.html' -%}
-        {%- endfor -%}
-      </div>
-    {%- endif -%}
-    {%- if suggestions -%}
-      {%- include '__TAILOR_THEME__/elements/suggestions.html' -%}
-    {%- endif -%}
+    <div id="infoboxes">
+      {%- for infobox in infoboxes -%}
+        {%- include '__TAILOR_THEME__/elements/infobox.html' -%}
+      {%- endfor -%}
+    </div>
   </div>
   {% endif %}
 </div>

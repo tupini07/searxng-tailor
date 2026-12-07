@@ -1,0 +1,24 @@
+<section id="suggestions" class="tailor-related-searches" role="complementary" aria-labelledby="suggestions-title">
+  <h2 class="tailor-related-title" id="suggestions-title">{{ _('Related searches') }}</h2>
+  <div class="tailor-related-grid">
+    {%- for suggestion in suggestions -%}
+    <form method="{{ method }}" action="{{ url_for('search') }}" class="tailor-related-form">
+      <input type="hidden" name="q" value="{{ suggestion.url if suggestion is mapping else suggestion }}">
+      {%- for category in selected_categories -%}
+        <input type="hidden" name="category_{{ category }}" value="1">
+      {%- endfor -%}
+      <input type="hidden" name="language" value="{{ current_language }}">
+      <input type="hidden" name="time_range" value="{{ time_range }}">
+      <input type="hidden" name="safesearch" value="{{ safesearch }}">
+      <input type="hidden" name="theme" value="{{ theme }}">
+      {%- if timeout_limit -%}
+        <input type="hidden" name="timeout_limit" value="{{ timeout_limit|e }}">
+      {%- endif -%}
+      <button type="submit" class="tailor-related-pill" role="link">
+        <svg class="tailor-related-icon" viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.8" cy="7.8" r="5.1"/><line x1="11.6" y1="11.6" x2="15.4" y2="15.4"/></svg>
+        <span class="tailor-related-text">{{ suggestion.title if suggestion is mapping else suggestion }}</span>
+      </button>
+    </form>
+    {%- endfor -%}
+  </div>
+</section>
