@@ -147,14 +147,16 @@
 
       <div id="tailor-acct-guest" {% if tailor_account %}hidden{% endif %}>
         <p class="tailor-modal-sub">Sync your theme, preferences, domain rankings/blocks, and custom <code>!bangs</code> across phone &amp; PC.</p>
+        {% if tailor_allow_registration | default(true) %}
         <div class="tailor-auth-tabs" role="tablist">
           <button type="button" class="tailor-auth-tab is-active" data-auth-mode="login">Sign In</button>
           <button type="button" class="tailor-auth-tab" data-auth-mode="register">Create Account</button>
         </div>
+        {% endif %}
         <div id="tailor-acct-error" class="tailor-acct-error" hidden></div>
         <form id="tailor-auth-form" class="tailor-auth-form">
           <input type="text" id="tailor-auth-user" placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
-          <input type="password" id="tailor-auth-pass" placeholder="Password or PIN (4+ chars)" autocomplete="current-password" required>
+          <input type="password" id="tailor-auth-pass" placeholder="{% if tailor_allow_registration | default(true) %}Password ({{ tailor_min_password_len | default(4) }}+ chars){% else %}Password{% endif %}" autocomplete="current-password" required>
           <label id="tailor-import-row" class="tailor-import-check" hidden>
             <input type="checkbox" id="tailor-auth-import" checked>
             <span>Import this browser's current preferences</span>
@@ -175,7 +177,26 @@
               <div class="tailor-profile-status">✓ Synced across devices</div>
             </div>
           </div>
-          <button type="button" id="tailor-logout-btn" class="tailor-ghost-btn">Sign out</button>
+          <div class="tailor-profile-actions">
+            <button type="button" id="tailor-pw-toggle-btn" class="tailor-ghost-btn" aria-expanded="false">Password</button>
+            <button type="button" id="tailor-logout-btn" class="tailor-ghost-btn">Sign out</button>
+          </div>
+        </div>
+
+        <div id="tailor-pw-panel" class="tailor-pw-panel" hidden>
+          <div id="tailor-pw-msg" class="tailor-pw-msg" hidden></div>
+          <form id="tailor-pw-form" class="tailor-pw-form">
+            <input type="password" id="tailor-pw-current" placeholder="Current password" autocomplete="current-password" required>
+            <input type="password" id="tailor-pw-new" placeholder="New password ({{ tailor_min_password_len | default(8) }}+ chars)" minlength="{{ tailor_min_password_len | default(8) }}" autocomplete="new-password" required>
+            <label class="tailor-import-check">
+              <input type="checkbox" id="tailor-pw-revoke" checked>
+              <span>Sign out other devices</span>
+            </label>
+            <div class="tailor-pw-btns">
+              <button type="button" id="tailor-pw-cancel" class="tailor-ghost-btn">Cancel</button>
+              <button type="submit" id="tailor-pw-submit" class="tailor-primary-btn">Update password</button>
+            </div>
+          </form>
         </div>
 
         <div id="tailor-search-stats" class="tailor-stats-card">

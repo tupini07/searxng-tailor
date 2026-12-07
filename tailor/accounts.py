@@ -5,6 +5,7 @@ import contextlib
 from datetime import datetime, timedelta, timezone
 import hashlib
 from http.cookies import SimpleCookie
+import ipaddress
 import json
 import os
 import re
@@ -13,7 +14,7 @@ import sqlite3
 import threading
 import time
 import typing as t
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote, quote_plus, urlencode, urlparse
 from zoneinfo import ZoneInfo
 
 import flask
@@ -39,32 +40,68 @@ ALLOW_REGISTRATION = os.environ.get("SEARXNG_TAILOR_ALLOW_REGISTRATION", "true")
     "no",
     "off",
 )
+REQUIRE_AUTH = os.environ.get("SEARXNG_TAILOR_REQUIRE_AUTH", "false").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+MIN_PASSWORD_LEN = max(
+    4,
+    int(os.environ.get("SEARXNG_TAILOR_MIN_PASSWORD_LEN", "8" if REQUIRE_AUTH else "4")),
+)
 SESSION_COOKIE = "sxng_acct_session"
 PREFS_REV_COOKIE = "sxng_prefs_rev"
 SESSION_TTL = max(1, int(os.environ.get("SEARXNG_TAILOR_SESSION_DAYS", "365"))) * 24 * 3600
+RATE_WINDOW_SEC = 900
+MAX_FAILURES_PER_IP = 8
+MAX_FAILURES_PER_USER = 10
 
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{2,32}$")
 BANG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
-SKIP_ENDPOINTS = frozenset(
+
+# Endpoints safe to serve without session hydration (and public shell assets when REQUIRE_AUTH=true)
+PUBLIC_SHELL_ENDPOINTS = frozenset(
     {
         "static",
         "health",
+        "favicon",
+        "manifest",
+        "manifest_logo",
+        "opensearch",
+        "tailor_theme_css",
+        "tailor_pwa_icon",
+        "tailor_pwa_manifest",
+        "tailor_pwa_sw",
+    }
+)
+# Endpoints that skip full preference/JSON hydration, but STILL require a valid session when REQUIRE_AUTH=true
+LIGHTWEIGHT_GATED_ENDPOINTS = frozenset(
+    {
         "image_proxy",
         "favicon_proxy",
         "client_token",
-        "tailor_theme_css",
         "tailor_theme_js",
         "tailor_assistant_js",
         "tailor_proofread_js",
-        "tailor_pwa_icon",
-        "tailor_pwa_sw",
+    }
+)
+# Endpoints part of the login/status lifecycle itself
+AUTH_FLOW_ENDPOINTS = frozenset(
+    {
+        "tailor_login_page",
+        "tailor_account_login",
+        "tailor_account_logout",
+        "tailor_account_status",
+        "tailor_account_register",
     }
 )
 
 _DB_INIT_LOCK = threading.Lock()
 _DB_INITIALIZED = False
-_RATE_LOCK = threading.Lock()
-_FAILED_LOGINS: dict[str, list[float]] = {}
+_SESSION_CACHE_LOCK = threading.Lock()
+_VERIFIED_SESSION_CACHE: dict[str, tuple[int, float]] = {}
+_DUMMY_PW_HASH = generate_password_hash("tailor-timing-guard-placeholder", method="scrypt")
 
 
 def _norm_host(host: str) -> str:
@@ -145,6 +182,14 @@ def _ensure_db() -> None:
                     count INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (user_id, hour_ts)
                 );
+                CREATE TABLE IF NOT EXISTS auth_failures (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ip TEXT NOT NULL,
+                    username TEXT NOT NULL DEFAULT '',
+                    ts INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_auth_failures_ts ON auth_failures(ts);
+                CREATE INDEX IF NOT EXISTS idx_auth_failures_ip ON auth_failures(ip, ts);
                 """
             )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
@@ -157,20 +202,131 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def _check_rate_limit(ip: str) -> bool:
-    now = time.time()
-    with _RATE_LOCK:
-        attempts = [t0 for t0 in _FAILED_LOGINS.get(ip, []) if now - t0 < 300]
-        _FAILED_LOGINS[ip] = attempts
-        return len(attempts) < 12
+def _is_trusted_proxy_peer(addr_str: str) -> bool:
+    if not addr_str:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(addr_str.strip())
+        return bool(ip_obj.is_loopback or ip_obj.is_private or ip_obj.is_link_local)
+    except ValueError:
+        return False
 
 
-def _record_failed_login(ip: str) -> None:
-    now = time.time()
-    with _RATE_LOCK:
-        attempts = [t0 for t0 in _FAILED_LOGINS.get(ip, []) if now - t0 < 300]
-        attempts.append(now)
-        _FAILED_LOGINS[ip] = attempts
+def _get_client_ip() -> str:
+    remote = (flask.request.remote_addr or "").strip()
+    if _is_trusted_proxy_peer(remote):
+        real_ip = (flask.request.headers.get("X-Real-IP") or "").strip()
+        if real_ip:
+            try:
+                return str(ipaddress.ip_address(real_ip))
+            except ValueError:
+                pass
+        xff = (flask.request.headers.get("X-Forwarded-For") or "").strip()
+        if xff:
+            first = xff.split(",")[0].strip()
+            try:
+                return str(ipaddress.ip_address(first))
+            except ValueError:
+                pass
+    return remote or "local"
+
+
+def _is_https_request() -> bool:
+    if flask.request.is_secure:
+        return True
+    remote = (flask.request.remote_addr or "").strip()
+    if _is_trusted_proxy_peer(remote):
+        proto = (flask.request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if proto == "https":
+            return True
+    return False
+
+
+def _check_rate_limit(ip: str, username: str = "") -> bool:
+    _ensure_db()
+    now = int(time.time())
+    cutoff = now - RATE_WINDOW_SEC
+    norm_user = (username or "").strip().lower()[:64]
+    with _connect() as conn:
+        conn.execute("DELETE FROM auth_failures WHERE ts < ?", (now - 3600,))
+        ip_count = int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM auth_failures WHERE ip = ? AND ts >= ?",
+                (ip, cutoff),
+            ).fetchone()["c"]
+        )
+        if ip_count >= MAX_FAILURES_PER_IP:
+            return False
+        if norm_user:
+            user_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM auth_failures WHERE username = ? AND ts >= ?",
+                    (norm_user, cutoff),
+                ).fetchone()["c"]
+            )
+            if user_count >= MAX_FAILURES_PER_USER:
+                return False
+    return True
+
+
+def _record_failed_login(ip: str, username: str = "") -> None:
+    _ensure_db()
+    now = int(time.time())
+    norm_user = (username or "").strip().lower()[:64]
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO auth_failures (ip, username, ts) VALUES (?, ?, ?)",
+            (ip, norm_user, now),
+        )
+
+
+def _clear_failed_logins(ip: str) -> None:
+    _ensure_db()
+    with _connect() as conn:
+        conn.execute("DELETE FROM auth_failures WHERE ip = ?", (ip,))
+
+
+def _cache_verified_token(token_hash: str, user_id: int) -> None:
+    exp = time.monotonic() + 60.0
+    with _SESSION_CACHE_LOCK:
+        if len(_VERIFIED_SESSION_CACHE) > 512:
+            now_m = time.monotonic()
+            stale = [k for k, (_, t_exp) in _VERIFIED_SESSION_CACHE.items() if t_exp <= now_m]
+            for k in stale:
+                _VERIFIED_SESSION_CACHE.pop(k, None)
+            if len(_VERIFIED_SESSION_CACHE) > 512:
+                _VERIFIED_SESSION_CACHE.clear()
+        _VERIFIED_SESSION_CACHE[token_hash] = (user_id, exp)
+
+
+def _invalidate_cached_tokens(token_hash: str | None = None) -> None:
+    with _SESSION_CACHE_LOCK:
+        if token_hash is None:
+            _VERIFIED_SESSION_CACHE.clear()
+        else:
+            _VERIFIED_SESSION_CACHE.pop(token_hash, None)
+
+
+def _is_valid_session_token(token: str) -> bool:
+    if not token or len(token) < 16:
+        return False
+    th = _token_hash(token)
+    now_m = time.monotonic()
+    with _SESSION_CACHE_LOCK:
+        cached = _VERIFIED_SESSION_CACHE.get(th)
+        if cached and cached[1] > now_m:
+            return True
+    _ensure_db()
+    now = int(time.time())
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT user_id FROM sessions WHERE token_hash = ? AND expires_at > ?",
+            (th, now),
+        ).fetchone()
+    if not row:
+        return False
+    _cache_verified_token(th, int(row["user_id"]))
+    return True
 
 
 def _serialize_preferences(prefs: Preferences) -> dict[str, str]:
@@ -259,6 +415,8 @@ def _load_session_user(token: str) -> dict[str, t.Any] | None:
             return None
         if row["expires_at"] - now < 300 * 86400:
             conn.execute("UPDATE sessions SET expires_at = ? WHERE token_hash = ?", (now + SESSION_TTL, th))
+
+    _cache_verified_token(th, int(row["id"]))
 
     try:
         raw_dom = json.loads(row["domains_json"] or "{}")
@@ -445,6 +603,18 @@ def _set_session_cookie(resp: flask.Response, token: str) -> None:
         token,
         max_age=SESSION_TTL,
         httponly=True,
+        secure=_is_https_request(),
+        samesite="Lax",
+        path="/",
+    )
+
+
+def _set_prefs_rev_cookie(resp: flask.Response, rev: int | str) -> None:
+    resp.set_cookie(
+        PREFS_REV_COOKIE,
+        str(rev),
+        max_age=SESSION_TTL,
+        secure=_is_https_request(),
         samesite="Lax",
         path="/",
     )
@@ -453,11 +623,13 @@ def _set_session_cookie(resp: flask.Response, token: str) -> None:
 def _create_session(conn: sqlite3.Connection, user_id: int, ua: str) -> str:
     now = int(time.time())
     token = secrets.token_urlsafe(32)
+    th = _token_hash(token)
     conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
     conn.execute(
         "INSERT INTO sessions (token_hash, user_id, user_agent, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
-        (_token_hash(token), user_id, (ua or "")[:200], now, now + SESSION_TTL),
+        (th, user_id, (ua or "")[:200], now, now + SESSION_TTL),
     )
+    _cache_verified_token(th, user_id)
     return token
 
 
@@ -510,8 +682,319 @@ def _resolve_custom_bang(q: str, bangs: dict[str, str]) -> tuple[str | None, str
     return None, rewritten or None
 
 
+def _is_same_origin_request() -> bool:
+    sec_site = (flask.request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if sec_site and sec_site not in ("same-origin", "none"):
+        return False
+    origin = (flask.request.headers.get("Origin") or "").strip()
+    if origin:
+        parsed = urlparse(origin)
+        req_host = (flask.request.host or "").strip().lower()
+        if not parsed.netloc or parsed.netloc.lower() != req_host:
+            return False
+    return True
+
+
 def _require_csrf() -> bool:
-    return flask.request.headers.get("X-Tailor-Sync") == "1" or flask.request.headers.get("X-Tailor-Domain") == "1"
+    has_hdr = (
+        flask.request.headers.get("X-Tailor-Sync") == "1"
+        or flask.request.headers.get("X-Tailor-Domain") == "1"
+    )
+    return has_hdr and _is_same_origin_request()
+
+
+def _sanitize_next_url(raw_next: str | None) -> str:
+    val = (raw_next or "").strip()
+    if not val or len(val) > 2048:
+        return ""
+    if not val.startswith("/") or val.startswith("//") or "\\" in val or "\r" in val or "\n" in val:
+        return ""
+    parsed = urlparse(val)
+    if parsed.scheme or parsed.netloc:
+        return ""
+    if parsed.path in ("/login", "/tailor/account/login", "/tailor/account/logout"):
+        return ""
+    return val
+
+
+def _compute_safe_next_from_request() -> str:
+    path = flask.request.path or "/"
+    if flask.request.method == "GET":
+        if path in ("/", "/login", "/account"):
+            return ""
+        qs = flask.request.query_string.decode("utf-8", errors="ignore")
+        return _sanitize_next_url(f"{path}?{qs}" if qs else path)
+    if flask.request.method == "POST" and path == "/search":
+        req = t.cast("SXNG_Request", flask.request)
+        form_src = req.form if hasattr(req, "form") else flask.request.form
+        q_val = str(form_src.get("q") or "").strip()
+        if q_val:
+            params: dict[str, str] = {"q": q_val}
+            for extra_key in ("categories", "language", "time_range", "safesearch"):
+                v = str(form_src.get(extra_key) or "").strip()
+                if v:
+                    params[extra_key] = v
+            return _sanitize_next_url(f"/search?{urlencode(params)}")
+    return ""
+
+
+def _apply_no_index_headers(resp: flask.Response) -> flask.Response:
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    resp.headers["X-Frame-Options"] = "DENY"
+    return resp
+
+
+def _deny_unauthenticated() -> flask.Response:
+    ep = flask.request.endpoint or ""
+    path = flask.request.path or "/"
+    fmt = (
+        flask.request.args.get("format")
+        or flask.request.form.get("format")
+        or ""
+    ).strip().lower()
+    accept = (flask.request.headers.get("Accept") or "").lower()
+
+    wants_json = (
+        path.startswith("/tailor/")
+        or ep in (
+            "autocompleter",
+            "config",
+            "stats",
+            "stats_errors",
+            "stats_open_metrics",
+            "engine_descriptions",
+            "image_proxy",
+            "favicon_proxy",
+            "client_token",
+        )
+        or fmt not in ("", "html")
+        or flask.request.method not in ("GET", "POST")
+        or ("application/json" in accept and "text/html" not in accept)
+    )
+    if wants_json:
+        resp = flask.jsonify({"error": "Authentication required", "login_url": "/login"})
+        resp.status_code = 401
+        return _apply_no_index_headers(resp)
+
+    next_target = _compute_safe_next_from_request()
+    login_dest = f"/login?next={quote(next_target, safe='')}" if next_target else "/login"
+    resp = flask.redirect(login_dest, code=302)
+    return _apply_no_index_headers(resp)
+
+
+LOGIN_PAGE_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#19191b">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fcfcfa">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="icon" href="/tailor/static/icons/icon.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="/tailor/static/icons/apple-touch-icon.png">
+  <link rel="manifest" href="/tailor/manifest.webmanifest" crossorigin="use-credentials">
+  <title>Sign In</title>
+  <style>
+    :root {
+      --bg: #19191b;
+      --surface: #222226;
+      --input-bg: #18181b;
+      --border: #323238;
+      --border-focus: #ffb319;
+      --fg: #ececf1;
+      --muted: #9898a4;
+      --accent: #ffb319;
+      --accent-fg: #161618;
+      --err-bg: rgba(239, 68, 68, 0.12);
+      --err-border: rgba(239, 68, 68, 0.35);
+      --err-fg: #fca5a5;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #fcfcfa;
+        --surface: #ffffff;
+        --input-bg: #f6f5f2;
+        --border: #e3e1db;
+        --border-focus: #d89200;
+        --fg: #1c1c1f;
+        --muted: #68676f;
+        --accent: #e59b00;
+        --accent-fg: #161618;
+        --err-bg: rgba(220, 38, 38, 0.08);
+        --err-border: rgba(220, 38, 38, 0.28);
+        --err-fg: #b91c1c;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: calc(24px + env(safe-area-inset-top)) 18px calc(24px + env(safe-area-inset-bottom));
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 380px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 24px 24px;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.22);
+    }
+    .brand {
+      font-size: 1.65rem;
+      font-weight: 750;
+      letter-spacing: -0.03em;
+      text-align: center;
+      margin-bottom: 6px;
+      user-select: none;
+    }
+    .brand span { color: var(--accent); }
+    .sub {
+      text-align: center;
+      font-size: 0.86rem;
+      color: var(--muted);
+      margin-bottom: 20px;
+      line-height: 1.45;
+    }
+    .err {
+      background: var(--err-bg);
+      border: 1px solid var(--err-border);
+      color: var(--err-fg);
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 0.83rem;
+      margin-bottom: 14px;
+      line-height: 1.4;
+    }
+    form { display: flex; flex-direction: column; gap: 11px; }
+    input[type="text"], input[type="password"] {
+      width: 100%;
+      background: var(--input-bg);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 13px;
+      font-size: 16px;
+      line-height: 1.35;
+      outline: none;
+      transition: border-color 0.15s ease;
+    }
+    input[type="text"]:focus, input[type="password"]:focus {
+      border-color: var(--border-focus);
+    }
+    button[type="submit"] {
+      margin-top: 4px;
+      width: 100%;
+      background: var(--accent);
+      color: var(--accent-fg);
+      border: none;
+      border-radius: 10px;
+      padding: 11px 16px;
+      font-size: 0.94rem;
+      font-weight: 650;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: opacity 0.15s ease;
+    }
+    button[type="submit"]:disabled { opacity: 0.68; cursor: default; }
+    .spin {
+      width: 15px;
+      height: 15px;
+      border: 2px solid rgba(22, 22, 24, 0.28);
+      border-top-color: var(--accent-fg);
+      border-radius: 50%;
+      animation: rot 0.65s linear infinite;
+      display: none;
+    }
+    button.is-busy .spin { display: inline-block; }
+    @keyframes rot { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <main class="login-card">
+    <div class="brand">searx<span>.</span></div>
+    <p id="login-sub" class="sub">Sign in to search</p>
+    <div id="login-err" class="err" __ERR_HIDDEN__>__ERR_TEXT__</div>
+    <form id="login-form" method="post" action="/login">
+      <input type="hidden" name="next" id="login-next" value="__NEXT_VAL__">
+      <input type="text" name="username" id="login-user" placeholder="Username" autocomplete="username" autocapitalize="none" spellcheck="false" autofocus required>
+      <input type="password" name="password" id="login-pass" placeholder="Password" autocomplete="current-password" required>
+      <button type="submit" id="login-btn"><span class="spin" aria-hidden="true"></span><span id="login-btn-lbl">Sign In</span></button>
+    </form>
+  </main>
+  <script>
+    (() => {
+      const form = document.getElementById("login-form");
+      const errEl = document.getElementById("login-err");
+      const btn = document.getElementById("login-btn");
+      const nextInp = document.getElementById("login-next");
+      const subEl = document.getElementById("login-sub");
+      if (nextInp && nextInp.value && nextInp.value.startsWith("/search")) {
+        subEl.textContent = "Sign in to continue your search";
+      }
+      form.addEventListener("submit", async (e) => {
+        if (!window.fetch) return;
+        e.preventDefault();
+        errEl.hidden = true;
+        errEl.textContent = "";
+        btn.disabled = true;
+        btn.classList.add("is-busy");
+        try {
+          const res = await fetch("/tailor/account/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Tailor-Sync": "1" },
+            body: JSON.stringify({
+              username: (document.getElementById("login-user").value || "").trim(),
+              password: document.getElementById("login-pass").value || "",
+              next: nextInp ? nextInp.value : ""
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            errEl.textContent = data.error || "Sign in failed";
+            errEl.hidden = false;
+            btn.disabled = false;
+            btn.classList.remove("is-busy");
+            return;
+          }
+          window.location.replace(data.redirect_url || "/");
+        } catch (_) {
+          errEl.textContent = "Network error — please try again";
+          errEl.hidden = false;
+          btn.disabled = false;
+          btn.classList.remove("is-busy");
+        }
+      });
+    })();
+  </script>
+</body>
+</html>"""
+
+
+def _render_login_page(next_url: str = "", error_msg: str = "", status: int = 200) -> flask.Response:
+    from markupsafe import escape
+
+    safe_next = _sanitize_next_url(next_url)
+    html = (
+        LOGIN_PAGE_HTML.replace("__NEXT_VAL__", str(escape(safe_next)))
+        .replace("__ERR_HIDDEN__", "" if error_msg else "hidden")
+        .replace("__ERR_TEXT__", str(escape(error_msg)))
+    )
+    resp = flask.Response(html, status=status, mimetype="text/html")
+    return _apply_no_index_headers(resp)
 
 
 ACCOUNT_FALLBACK_HTML = """<!DOCTYPE html>
@@ -564,15 +1047,25 @@ class SXNGPlugin(Plugin):
         def _tailor_accounts_before_request():
             flask.g.tailor_user = None
             ep = flask.request.endpoint or ""
-            if ep in SKIP_ENDPOINTS:
+
+            if REQUIRE_AUTH and ep == "robots":
+                resp = flask.Response("User-agent: *\nDisallow: /\n", mimetype="text/plain")
+                return _apply_no_index_headers(resp)
+
+            if ep in PUBLIC_SHELL_ENDPOINTS:
                 return None
 
             token = flask.request.cookies.get(SESSION_COOKIE, "")
-            if not token:
+
+            if ep in LIGHTWEIGHT_GATED_ENDPOINTS:
+                if REQUIRE_AUTH and not _is_valid_session_token(token):
+                    return _deny_unauthenticated()
                 return None
 
-            user = _load_session_user(token)
+            user = _load_session_user(token) if token else None
             if not user:
+                if REQUIRE_AUTH and ep not in AUTH_FLOW_ENDPOINTS:
+                    return _deny_unauthenticated()
                 return None
 
             flask.g.tailor_user = user
@@ -639,7 +1132,7 @@ class SXNGPlugin(Plugin):
                         )
                         row = cur.fetchone()
                         new_rev = int(row["prefs_rev"]) if row else user["prefs_rev"] + 1
-                    response.set_cookie(PREFS_REV_COOKIE, str(new_rev), max_age=SESSION_TTL, samesite="Lax", path="/")
+                    _set_prefs_rev_cookie(response, new_rev)
                     return response
 
             if ep == "clear_cookies":
@@ -650,7 +1143,7 @@ class SXNGPlugin(Plugin):
                         (now, user["id"]),
                     )
                 _set_session_cookie(response, user["session_token"])
-                response.delete_cookie(PREFS_REV_COOKIE)
+                response.delete_cookie(PREFS_REV_COOKIE, path="/")
                 return response
 
             if hasattr(req, "preferences") and ep in (
@@ -668,28 +1161,73 @@ class SXNGPlugin(Plugin):
                         for cname in flask.request.cookies:
                             if cname not in (SESSION_COOKIE, PREFS_REV_COOKIE):
                                 response.delete_cookie(cname, path="/")
-                    response.set_cookie(
-                        PREFS_REV_COOKIE,
-                        str(user["prefs_rev"]),
-                        max_age=SESSION_TTL,
-                        samesite="Lax",
-                        path="/",
-                    )
+                    _set_prefs_rev_cookie(response, user["prefs_rev"])
 
             return response
 
         @app.context_processor
         def _tailor_accounts_ctx():
             user = getattr(flask.g, "tailor_user", None)
-            if not user:
-                return {"tailor_account": None}
-            return {
-                "tailor_account": {
-                    "username": user["username"],
-                    "initial": user["username"][0].upper(),
-                    "bang_count": len(user["bangs"]),
-                }
+            base_ctx: dict[str, t.Any] = {
+                "tailor_allow_registration": ALLOW_REGISTRATION,
+                "tailor_require_auth": REQUIRE_AUTH,
+                "tailor_min_password_len": MIN_PASSWORD_LEN,
             }
+            if not user:
+                base_ctx["tailor_account"] = None
+                return base_ctx
+            base_ctx["tailor_account"] = {
+                "username": user["username"],
+                "initial": user["username"][0].upper(),
+                "bang_count": len(user["bangs"]),
+            }
+            return base_ctx
+
+        @app.route("/login", methods=["GET", "POST"], endpoint="tailor_login_page")
+        def tailor_login_page():
+            req = t.cast("SXNG_Request", flask.request)
+            form_src = req.form if hasattr(req, "form") else flask.request.form
+            next_raw = flask.request.args.get("next") or form_src.get("next") or ""
+            safe_next = _sanitize_next_url(str(next_raw))
+
+            if get_active_user() is not None:
+                return _apply_no_index_headers(flask.redirect(safe_next or "/", code=302))
+
+            if flask.request.method == "POST":
+                if not _is_same_origin_request():
+                    return _render_login_page(safe_next, "Cross-site login blocked", status=403)
+                ip = _get_client_ip()
+                username = str(form_src.get("username") or "").strip()
+                password = str(form_src.get("password") or "")
+                if not _check_rate_limit(ip, username):
+                    return _render_login_page(
+                        safe_next,
+                        "Too many failed attempts. Try again in a few minutes.",
+                        status=429,
+                    )
+                if not username or not password:
+                    return _render_login_page(safe_next, "Enter username and password", status=400)
+                _ensure_db()
+                with _connect() as conn:
+                    row = conn.execute(
+                        "SELECT id, username, password_hash FROM users WHERE username = ?",
+                        (username,),
+                    ).fetchone()
+                    if not row:
+                        check_password_hash(_DUMMY_PW_HASH, password)
+                        _record_failed_login(ip, username)
+                        return _render_login_page(safe_next, "Invalid username or password", status=401)
+                    if not check_password_hash(row["password_hash"], password):
+                        _record_failed_login(ip, username)
+                        return _render_login_page(safe_next, "Invalid username or password", status=401)
+                    token = _create_session(conn, int(row["id"]), flask.request.headers.get("User-Agent", ""))
+                _clear_failed_logins(ip)
+                resp = flask.redirect(safe_next or "/", code=302)
+                _set_session_cookie(resp, token)
+                resp.delete_cookie(PREFS_REV_COOKIE, path="/")
+                return _apply_no_index_headers(resp)
+
+            return _render_login_page(safe_next)
 
         @app.route("/account", methods=["GET"], endpoint="tailor_account_page")
         def tailor_account_page():
@@ -699,7 +1237,14 @@ class SXNGPlugin(Plugin):
         def tailor_account_status():
             user = get_active_user()
             if not user:
-                resp = flask.jsonify({"logged_in": False})
+                resp = flask.jsonify(
+                    {
+                        "logged_in": False,
+                        "require_auth": REQUIRE_AUTH,
+                        "allow_registration": ALLOW_REGISTRATION,
+                        "min_password_len": MIN_PASSWORD_LEN,
+                    }
+                )
                 resp.headers["Cache-Control"] = "no-store"
                 return resp
             tz_name = str(flask.request.args.get("tz") or "").strip()
@@ -713,6 +1258,9 @@ class SXNGPlugin(Plugin):
                 {
                     "logged_in": True,
                     "username": user["username"],
+                    "require_auth": REQUIRE_AUTH,
+                    "allow_registration": ALLOW_REGISTRATION,
+                    "min_password_len": MIN_PASSWORD_LEN,
                     "prefs_synced": user["prefs_dict"] is not None,
                     "prefs_rev": user["prefs_rev"],
                     "bangs": user["bangs"],
@@ -733,6 +1281,9 @@ class SXNGPlugin(Plugin):
                 return flask.jsonify({"error": "Missing security header"}), 403
             if not ALLOW_REGISTRATION:
                 return flask.jsonify({"error": "Account registration is disabled on this instance"}), 403
+            ip = _get_client_ip()
+            if not _check_rate_limit(ip):
+                return flask.jsonify({"error": "Too many attempts. Try again in a few minutes."}), 429
             data = flask.request.get_json(silent=True) or {}
             username = str(data.get("username", "")).strip()
             password = str(data.get("password", ""))
@@ -740,8 +1291,8 @@ class SXNGPlugin(Plugin):
 
             if not USERNAME_RE.match(username):
                 return flask.jsonify({"error": "Username must be 2–32 letters, numbers, _, ., or -"}), 400
-            if len(password) < 4 or len(password) > 128:
-                return flask.jsonify({"error": "Password/PIN must be at least 4 characters"}), 400
+            if len(password) < MIN_PASSWORD_LEN or len(password) > 128:
+                return flask.jsonify({"error": f"Password must be at least {MIN_PASSWORD_LEN} characters"}), 400
 
             req = t.cast("SXNG_Request", flask.request)
             prefs_json = None
@@ -769,7 +1320,7 @@ class SXNGPlugin(Plugin):
 
             resp = flask.jsonify({"ok": True, "username": username})
             _set_session_cookie(resp, token)
-            resp.set_cookie(PREFS_REV_COOKIE, "1", max_age=SESSION_TTL, samesite="Lax", path="/")
+            _set_prefs_rev_cookie(resp, 1)
             resp.headers["Cache-Control"] = "no-store"
             return resp
 
@@ -777,13 +1328,15 @@ class SXNGPlugin(Plugin):
         def tailor_account_login():
             if not _require_csrf():
                 return flask.jsonify({"error": "Missing security header"}), 403
-            ip = flask.request.remote_addr or "local"
-            if not _check_rate_limit(ip):
-                return flask.jsonify({"error": "Too many failed attempts. Try again in a few minutes."}), 429
-
             data = flask.request.get_json(silent=True) or {}
             username = str(data.get("username", "")).strip()
             password = str(data.get("password", ""))
+            safe_next = _sanitize_next_url(str(data.get("next") or ""))
+
+            ip = _get_client_ip()
+            if not _check_rate_limit(ip, username):
+                return flask.jsonify({"error": "Too many failed attempts. Try again in a few minutes."}), 429
+
             if not username or not password:
                 return flask.jsonify({"error": "Enter username and password"}), 400
 
@@ -793,14 +1346,71 @@ class SXNGPlugin(Plugin):
                     "SELECT id, username, password_hash, prefs_json, prefs_rev FROM users WHERE username = ?",
                     (username,),
                 ).fetchone()
-                if not row or not check_password_hash(row["password_hash"], password):
-                    _record_failed_login(ip)
+                if not row:
+                    check_password_hash(_DUMMY_PW_HASH, password)
+                    _record_failed_login(ip, username)
+                    return flask.jsonify({"error": "Invalid username or password"}), 401
+                if not check_password_hash(row["password_hash"], password):
+                    _record_failed_login(ip, username)
                     return flask.jsonify({"error": "Invalid username or password"}), 401
                 token = _create_session(conn, int(row["id"]), flask.request.headers.get("User-Agent", ""))
 
-            resp = flask.jsonify({"ok": True, "username": row["username"]})
+            _clear_failed_logins(ip)
+            resp = flask.jsonify({"ok": True, "username": row["username"], "redirect_url": safe_next or "/"})
             _set_session_cookie(resp, token)
             resp.delete_cookie(PREFS_REV_COOKIE, path="/")
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+
+        @app.route("/tailor/account/password", methods=["POST"], endpoint="tailor_account_password")
+        def tailor_account_password():
+            user = get_active_user()
+            if not user:
+                return flask.jsonify({"error": "Sign in required"}), 401
+            if not _require_csrf():
+                return flask.jsonify({"error": "Missing security header"}), 403
+
+            ip = _get_client_ip()
+            if not _check_rate_limit(ip, user["username"]):
+                return flask.jsonify({"error": "Too many failed attempts. Try again in a few minutes."}), 429
+
+            data = flask.request.get_json(silent=True) or {}
+            current_pw = str(data.get("current_password") or "")
+            new_pw = str(data.get("new_password") or "")
+            revoke_others = bool(data.get("revoke_others", True))
+
+            if not current_pw or not new_pw:
+                return flask.jsonify({"error": "Enter current and new password"}), 400
+            if len(new_pw) < MIN_PASSWORD_LEN or len(new_pw) > 128:
+                return flask.jsonify({"error": f"New password must be at least {MIN_PASSWORD_LEN} characters"}), 400
+
+            _ensure_db()
+            now = int(time.time())
+            cur_th = _token_hash(user["session_token"])
+            with _connect() as conn:
+                row = conn.execute(
+                    "SELECT password_hash FROM users WHERE id = ?",
+                    (user["id"],),
+                ).fetchone()
+                if not row or not check_password_hash(row["password_hash"], current_pw):
+                    _record_failed_login(ip, user["username"])
+                    return flask.jsonify({"error": "Current password is incorrect"}), 401
+
+                new_hash = generate_password_hash(new_pw, method="scrypt")
+                conn.execute(
+                    "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                    (new_hash, now, user["id"]),
+                )
+                if revoke_others:
+                    conn.execute(
+                        "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                        (user["id"], cur_th),
+                    )
+                    _invalidate_cached_tokens()
+                    _cache_verified_token(cur_th, user["id"])
+
+            _clear_failed_logins(ip)
+            resp = flask.jsonify({"ok": True})
             resp.headers["Cache-Control"] = "no-store"
             return resp
 
@@ -810,10 +1420,15 @@ class SXNGPlugin(Plugin):
                 return flask.jsonify({"error": "Missing security header"}), 403
             token = flask.request.cookies.get(SESSION_COOKIE, "")
             if token:
+                th = _token_hash(token)
+                _invalidate_cached_tokens(th)
                 _ensure_db()
                 with _connect() as conn:
-                    conn.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),))
-            resp = flask.jsonify({"ok": True})
+                    conn.execute("DELETE FROM sessions WHERE token_hash = ?", (th,))
+            payload: dict[str, t.Any] = {"ok": True}
+            if REQUIRE_AUTH:
+                payload["login_url"] = "/login"
+            resp = flask.jsonify(payload)
             resp.delete_cookie(SESSION_COOKIE, path="/")
             resp.delete_cookie(PREFS_REV_COOKIE, path="/")
             resp.headers["Cache-Control"] = "no-store"

@@ -1785,6 +1785,62 @@ body.preferences_endpoint div.selectable_url pre {
 .tailor-ghost-btn:hover {
   color: var(--tailor-fg);
 }
+.tailor-profile-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.tailor-pw-panel {
+  background: var(--tailor-bg);
+  border: 1px solid var(--tailor-subtle-border);
+  border-radius: 10px;
+  padding: 12px 13px;
+  margin-bottom: 11px;
+}
+.tailor-pw-form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.tailor-pw-form input[type="password"] {
+  width: 100%;
+  background: var(--tailor-surface);
+  color: var(--tailor-fg);
+  border: 1px solid var(--tailor-input-border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 16px;
+  outline: none;
+}
+.tailor-pw-form input[type="password"]:focus {
+  border-color: var(--tailor-accent);
+}
+.tailor-pw-btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+.tailor-pw-btns .tailor-primary-btn {
+  width: auto;
+  padding: 7px 14px;
+  font-size: 0.82rem;
+}
+.tailor-pw-msg {
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.8rem;
+  margin-bottom: 9px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+.tailor-pw-msg.is-ok {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.35);
+  color: #86efac;
+}
 .tailor-stats-card {
   background: var(--tailor-bg);
   border: 1px solid var(--tailor-subtle-border);

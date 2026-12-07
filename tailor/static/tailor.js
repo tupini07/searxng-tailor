@@ -423,6 +423,12 @@
       const res = await fetch(`/tailor/account?${qs.toString()}`, { headers: { Accept: "application/json" }, cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
+      if (data.allow_registration === false) {
+        document.querySelectorAll('.tailor-auth-tabs, [data-auth-mode="register"]').forEach((el) => {
+          el.hidden = true;
+        });
+        if (state.authMode === "register") setAuthMode("login");
+      }
       if (data.logged_in) {
         state.account = data.username;
         state.bangs = data.bangs || {};
@@ -584,11 +590,98 @@
   const logoutBtn = document.getElementById("tailor-logout-btn");
   if (logoutBtn) {
     logoutBtn.addEventListener("click", async () => {
-      await fetch("/tailor/account/logout", {
+      const res = await fetch("/tailor/account/logout", {
         method: "POST",
         headers: { "X-Tailor-Sync": "1" },
       });
-      window.location.reload();
+      const data = await res.json().catch(() => ({}));
+      if (data && data.login_url) {
+        window.location.href = data.login_url;
+      } else {
+        window.location.reload();
+      }
+    });
+  }
+
+  const pwToggleBtn = document.getElementById("tailor-pw-toggle-btn");
+  const pwPanel = document.getElementById("tailor-pw-panel");
+  const pwCancelBtn = document.getElementById("tailor-pw-cancel");
+  const pwForm = document.getElementById("tailor-pw-form");
+  const pwMsgEl = document.getElementById("tailor-pw-msg");
+
+  const setPwMsg = (msg, isOk = false) => {
+    if (!pwMsgEl) return;
+    if (!msg) {
+      pwMsgEl.hidden = true;
+      pwMsgEl.textContent = "";
+      pwMsgEl.classList.remove("is-ok");
+      return;
+    }
+    pwMsgEl.textContent = msg;
+    pwMsgEl.classList.toggle("is-ok", Boolean(isOk));
+    pwMsgEl.hidden = false;
+  };
+
+  if (pwToggleBtn && pwPanel) {
+    pwToggleBtn.addEventListener("click", () => {
+      const opening = pwPanel.hidden;
+      pwPanel.hidden = !opening;
+      pwToggleBtn.setAttribute("aria-expanded", opening ? "true" : "false");
+      setPwMsg("");
+      if (opening) {
+        document.getElementById("tailor-pw-current")?.focus();
+      }
+    });
+  }
+  if (pwCancelBtn && pwPanel) {
+    pwCancelBtn.addEventListener("click", () => {
+      pwPanel.hidden = true;
+      pwToggleBtn?.setAttribute("aria-expanded", "false");
+      pwForm?.reset();
+      setPwMsg("");
+    });
+  }
+  if (pwForm) {
+    pwForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      setPwMsg("");
+      const curInp = document.getElementById("tailor-pw-current");
+      const newInp = document.getElementById("tailor-pw-new");
+      const revInp = document.getElementById("tailor-pw-revoke");
+      const subBtn = document.getElementById("tailor-pw-submit");
+      if (subBtn) subBtn.disabled = true;
+      try {
+        const res = await fetch("/tailor/account/password", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Tailor-Sync": "1",
+          },
+          body: JSON.stringify({
+            current_password: curInp ? curInp.value : "",
+            new_password: newInp ? newInp.value : "",
+            revoke_others: revInp ? Boolean(revInp.checked) : true,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setPwMsg(data.error || "Could not update password", false);
+          return;
+        }
+        pwForm.reset();
+        setPwMsg("Password updated.", true);
+        setTimeout(() => {
+          if (pwPanel && !pwPanel.hidden) {
+            pwPanel.hidden = true;
+            pwToggleBtn?.setAttribute("aria-expanded", "false");
+            setPwMsg("");
+          }
+        }, 1200);
+      } catch (_) {
+        setPwMsg("Network error — please try again", false);
+      } finally {
+        if (subBtn) subBtn.disabled = false;
+      }
     });
   }
 
