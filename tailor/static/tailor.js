@@ -483,9 +483,64 @@
     return true;
   };
 
+  /* Top-right Hamburger Navigation Menu */
+  const navMenu = document.getElementById("tailor-nav-menu");
+  let activeNavTrigger = null;
+
+  const closeNavMenu = () => {
+    if (!navMenu || navMenu.hidden) return;
+    navMenu.hidden = true;
+    document.querySelectorAll("[data-toggle-nav-menu]").forEach((b) => {
+      b.setAttribute("aria-expanded", "false");
+      b.classList.remove("is-open");
+    });
+    activeNavTrigger = null;
+  };
+
+  const positionNavMenu = (btn) => {
+    if (!navMenu || !btn) return;
+    const isFixed = Boolean(btn.closest("#links_on_top"));
+    navMenu.style.position = isFixed ? "fixed" : "absolute";
+    const rect = btn.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth || window.innerWidth;
+    const menuW = navMenu.offsetWidth || 244;
+    const scrollX = isFixed ? 0 : window.scrollX;
+    const scrollY = isFixed ? 0 : window.scrollY;
+    let left = rect.right + scrollX - menuW;
+    const maxLeft = scrollX + vw - menuW - 10;
+    if (left > maxLeft) left = maxLeft;
+    if (left < scrollX + 10) left = scrollX + 10;
+    navMenu.style.left = `${Math.round(left)}px`;
+    navMenu.style.top = `${Math.round(rect.bottom + scrollY + 8)}px`;
+  };
+
+  const toggleNavMenu = (btn) => {
+    if (!navMenu || !btn) return;
+    if (!navMenu.hidden && activeNavTrigger === btn) {
+      closeNavMenu();
+      return;
+    }
+    closePopover();
+    activeNavTrigger = btn;
+    navMenu.hidden = false;
+    document.querySelectorAll("[data-toggle-nav-menu]").forEach((b) => {
+      const open = b === btn;
+      b.setAttribute("aria-expanded", open ? "true" : "false");
+      b.classList.toggle("is-open", open);
+    });
+    positionNavMenu(btn);
+  };
+
+  window.addEventListener("resize", () => {
+    if (navMenu && !navMenu.hidden && activeNavTrigger) {
+      positionNavMenu(activeNavTrigger);
+    }
+  });
+
   const openAccountModal = () => {
     if (!accountModal) return;
     closePopover();
+    closeNavMenu();
     if (domainsModal) domainsModal.hidden = true;
     accountModal.hidden = false;
     fetchAccount();
@@ -493,10 +548,21 @@
   };
 
   document.addEventListener("click", (e) => {
+    const navBtn = e.target.closest("[data-toggle-nav-menu]");
+    if (navBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleNavMenu(navBtn);
+      return;
+    }
+    if (navMenu && !navMenu.hidden && !e.target.closest("#tailor-nav-menu")) {
+      closeNavMenu();
+    }
     const domBtn = e.target.closest(".tailor-domain-btn");
     if (domBtn) {
       e.preventDefault();
       e.stopPropagation();
+      closeNavMenu();
       openPopover(domBtn);
       return;
     }
@@ -505,6 +571,7 @@
     }
     if (e.target.closest("[data-open-domains]")) {
       e.preventDefault();
+      closeNavMenu();
       if (accountModal) accountModal.hidden = true;
       if (domainsModal) {
         domainsModal.hidden = false;
@@ -550,6 +617,7 @@
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closePopover();
+      closeNavMenu();
       if (domainsModal) domainsModal.hidden = true;
       if (accountModal) accountModal.hidden = true;
       const aiModalEl = document.getElementById("tailor-ai-modal");
@@ -1921,6 +1989,7 @@
   document.addEventListener("click", (e) => {
     if (e.target.closest("[data-open-ai-settings]")) {
       e.preventDefault();
+      closeNavMenu();
       openAiModal(false);
       return;
     }
