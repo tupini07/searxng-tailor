@@ -314,7 +314,7 @@ body.tailor-body #search_view:focus-within .search_box input#q {
   border-radius: 0 !important;
   outline: none !important;
   color: var(--tailor-fg) !important;
-  font-size: 0.98rem !important;
+  font-size: 1rem !important;
   padding: 0 8px 0 0 !important;
   margin: 0 !important;
   box-shadow: none !important;
@@ -1958,7 +1958,7 @@ body.preferences_endpoint div.selectable_url pre {
     padding: 0 4px 0 14px !important;
   }
   body.tailor-body .search_box input#q {
-    font-size: 0.96rem !important;
+    font-size: 16px !important;
   }
   body.results_endpoint .tailor-header-actions {
     padding-left: 0 !important;
@@ -5082,12 +5082,12 @@ html[data-tailor-flavor="latte"] .tailor-pr-ins {
   .tailor-pr-textarea {
     min-height: 210px;
     padding: 16px 15px 22px 15px;
-    font-size: 0.98rem;
+    font-size: 16px;
   }
   .tailor-pr-output {
     min-height: 210px;
     padding: 16px 15px calc(28px + env(safe-area-inset-bottom, 0px)) 15px;
-    font-size: 0.98rem;
+    font-size: 16px;
   }
   .tailor-pr-hint {
     display: none;
@@ -5139,4 +5139,16 @@ html.is-standalone .tailor-pr-topbar {
 html.is-standalone .tailor-asst-sidebar-top {
   padding-top: calc(14px + env(safe-area-inset-top, 0px));
 }
+
+/* Prevent iOS Safari / mobile WebKit auto-zoom on text input & textarea focus (requires >= 16px) */
+@media (max-width: 860px), (hover: none) and (pointer: coarse) {
+  body.tailor-body .search_box input#q,
+  body.tailor-body #search_view:focus-within .search_box input#q,
+  body.preferences_endpoint #main_preferences input:not([type="checkbox"]):not([type="radio"]):not([type="submit"]),
+  body.tailor-body textarea,
+  body.tailor-body input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="color"]):not([type="hidden"]) {
+    font-size: 16px !important;
+  }
+}
+
 
