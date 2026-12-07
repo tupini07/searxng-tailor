@@ -375,15 +375,20 @@ body.tailor-body .search_box .autocomplete ul li.no-item-found {
   display: none !important;
 }
 body.tailor-body .search_box:focus-within:has(.autocomplete.open li:not(.no-item-found)),
-body.tailor-body #search_view:focus-within .search_box:has(.autocomplete.open li:not(.no-item-found)) {
+body.tailor-body #search_view:focus-within .search_box:has(.autocomplete.open li:not(.no-item-found)),
+body.tailor-body form#search.is-searching .search_box:focus-within:has(.autocomplete.open li:not(.no-item-found)),
+body.tailor-body form#search.is-searching #search_view:focus-within .search_box:has(.autocomplete.open li:not(.no-item-found)) {
   background: var(--tailor-bg-elev) !important;
   border-color: var(--tailor-input-border) !important;
   border-bottom-color: transparent !important;
   border-radius: 22px 22px 0 0 !important;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35) !important;
+  transition: none !important;
 }
 body.tailor-body .search_box:focus-within .autocomplete.open:has(li:not(.no-item-found)),
-body.tailor-body #search_view:focus-within .search_box .autocomplete.open:has(li:not(.no-item-found)) {
+body.tailor-body #search_view:focus-within .search_box .autocomplete.open:has(li:not(.no-item-found)),
+body.tailor-body form#search.is-searching .search_box:focus-within .autocomplete.open:has(li:not(.no-item-found)),
+body.tailor-body form#search.is-searching #search_view:focus-within .search_box .autocomplete.open:has(li:not(.no-item-found)) {
   display: block !important;
   position: absolute !important;
   top: 100% !important;
@@ -400,6 +405,7 @@ body.tailor-body #search_view:focus-within .search_box .autocomplete.open:has(li
   border-top: none !important;
   border-radius: 0 0 22px 22px !important;
   box-shadow: 0 20px 42px rgba(0, 0, 0, 0.5) !important;
+  clip-path: inset(0 -60px -60px -60px);
   z-index: 1200 !important;
   box-sizing: border-box !important;
 }
@@ -465,13 +471,8 @@ body.tailor-body .search_box .autocomplete ul li.active {
 }
 
 /* Search-in-progress spinner inside #send_search (home & results pages) */
-body.tailor-body form#search.is-searching .search_box,
-body.tailor-body form#search.is-searching #search_view:focus-within .search_box {
+body.tailor-body form#search.is-searching .search_box {
   border-color: var(--tailor-input-focus) !important;
-  border-radius: 24px !important;
-}
-body.tailor-body form#search.is-searching .search_box .autocomplete {
-  display: none !important;
 }
 body.tailor-body form#search.is-searching .search_box #send_search {
   pointer-events: none;
