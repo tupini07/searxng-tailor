@@ -6816,7 +6816,8 @@ body.preferences_endpoint .tailor-engines-banner-copy {
 body.preferences_endpoint .tailor-engines-banner-title {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   font-size: 0.9rem;
   font-weight: 650;
   color: var(--tailor-fg);
@@ -6825,6 +6826,8 @@ body.preferences_endpoint .tailor-engines-banner-title {
 body.preferences_endpoint .tailor-engines-pill {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 0.7rem;
@@ -7004,7 +7007,7 @@ body.preferences_endpoint .tailor-engine-key-controls {
 
 body.preferences_endpoint #main_preferences input.tailor-eng-key-input,
 body.preferences_endpoint #main_preferences input.tailor-eng-filter-input {
-  flex: 1 1 130px !important;
+  flex: 1 1 105px !important;
   min-width: 0 !important;
   width: auto !important;
   padding: 6px 10px !important;
@@ -7016,7 +7019,15 @@ body.preferences_endpoint #main_preferences input.tailor-eng-filter-input {
 }
 
 body.preferences_endpoint #main_preferences input.tailor-eng-filter-input {
-  flex: 0 1 120px !important;
+  flex: 0 1 112px !important;
+}
+
+@media (max-width: 560px) {
+  body.preferences_endpoint #main_preferences input.tailor-eng-key-input,
+  body.preferences_endpoint #main_preferences input.tailor-eng-filter-input {
+    flex: 1 1 100% !important;
+    font-size: 16px !important;
+  }
 }
 
 body.preferences_endpoint .tailor-eng-save-key-btn,
