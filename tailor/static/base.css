@@ -1751,7 +1751,8 @@ body.preferences_endpoint div.selectable_url pre {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
   background: var(--tailor-bg);
   border: 1px solid var(--tailor-subtle-border);
   border-radius: 10px;
@@ -1762,6 +1763,7 @@ body.preferences_endpoint div.selectable_url pre {
   display: flex;
   align-items: center;
   gap: 11px;
+  min-width: 0;
 }
 .tailor-profile-name {
   font-weight: 600;
