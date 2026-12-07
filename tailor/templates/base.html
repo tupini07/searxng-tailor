@@ -305,14 +305,6 @@
           </button>
           {% endif %}
           {% if tailor_has_ai | default(false) %}
-          <a href="{{ url_for('tailor_assistant_page') }}" class="tailor-sync-card"{% if not (tailor_ai_ready | default(false)) %} hidden{% endif %} data-ai-ready-only="1">
-            <span class="tailor-sync-card-title">💬 Assistant</span>
-            <span class="tailor-sync-card-meta">Synced AI threads with live web search</span>
-          </a>
-          <a href="{{ url_for('tailor_proofread_page') }}" class="tailor-sync-card"{% if not (tailor_ai_ready | default(false)) %} hidden{% endif %} data-ai-ready-only="1">
-            <span class="tailor-sync-card-title">✎ Proofread</span>
-            <span class="tailor-sync-card-meta">Markdown-aware grammar, style &amp; context presets</span>
-          </a>
           <button type="button" class="tailor-sync-card" data-open-ai-settings="1">
             <span class="tailor-sync-card-title">⚡ AI Settings</span>
             <span id="tailor-sync-ai-meta" class="tailor-sync-card-meta">Configure Quick Answer, Assistant &amp; Proofread models</span>
