@@ -6,6 +6,7 @@ Tailor's templates onto the running SearXNG instance's built-in ``simple``
 templates, and serves Tailor's CSS palettes and client script directly.
 """
 
+import datetime
 import fcntl
 import hashlib
 import json
@@ -17,6 +18,7 @@ import typing as t
 
 import flask
 from flask_babel import gettext
+from markupsafe import Markup
 
 from searx.plugins import Plugin, PluginInfo
 
@@ -57,6 +59,263 @@ def _extract_palette_bg_colors(css_bytes: bytes) -> dict[str, str]:
     if not found_black:
         colors["black"] = colors["dark"]
     return colors
+
+
+_ISO_PT_RE = re.compile(r"^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$", re.IGNORECASE)
+_VIEW_NUM_RE = re.compile(r"^\s*([0-9][0-9,\.]*)\s*([kmbKMB])?\s*(?:views?|plays?)?\s*$", re.IGNORECASE)
+_REL_UNIT_RE = re.compile(
+    r"^\s*(\d+)\s*(sec(?:ond)?|min(?:ute)?|hr|hour|day|wk|week|mo|month|yr|year)s?(?:\s+ago)?\s*$",
+    re.IGNORECASE,
+)
+_YT_SUFFIX_RE = re.compile(
+    r"\s*(?:[-|–—]\s*)(?:<span[^>]*>\s*)?YouTube(?:\s*</span>)?\s*$",
+    re.IGNORECASE,
+)
+_VIMEO_SUFFIX_RE = re.compile(
+    r"\s+on\s+(?:<span[^>]*>\s*)?Vimeo(?:\s*</span>)?\s*$",
+    re.IGNORECASE,
+)
+_VIDEO_PROVIDERS: dict[str, str] = {
+    "youtube.com": "YouTube",
+    "m.youtube.com": "YouTube",
+    "youtu.be": "YouTube",
+    "youtube-nocookie.com": "YouTube",
+    "vimeo.com": "Vimeo",
+    "twitch.tv": "Twitch",
+    "m.twitch.tv": "Twitch",
+    "clips.twitch.tv": "Twitch",
+    "dailymotion.com": "Dailymotion",
+    "dai.ly": "Dailymotion",
+    "tiktok.com": "TikTok",
+    "bilibili.com": "Bilibili",
+    "nebula.tv": "Nebula",
+    "odysee.com": "Odysee",
+    "rumble.com": "Rumble",
+}
+
+
+def _parse_tailor_dt(val: t.Any) -> datetime.datetime | None:
+    if val is None or val == "":
+        return None
+    if isinstance(val, datetime.datetime):
+        if val.tzinfo is not None:
+            return val.astimezone(datetime.timezone.utc)
+        return val.replace(tzinfo=datetime.timezone.utc)
+    if isinstance(val, datetime.date):
+        return datetime.datetime(val.year, val.month, val.day, tzinfo=datetime.timezone.utc)
+    s = str(val).strip()
+    if not s:
+        return None
+    norm = s[:-1] + "+00:00" if s.endswith("Z") else s
+    try:
+        dt = datetime.datetime.fromisoformat(norm)
+        return dt.astimezone(datetime.timezone.utc) if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        pass
+    if len(s) >= 10 and s[4:5] == "-" and s[7:8] == "-":
+        try:
+            d = datetime.date.fromisoformat(s[:10])
+            return datetime.datetime(d.year, d.month, d.day, tzinfo=datetime.timezone.utc)
+        except ValueError:
+            pass
+    return None
+
+
+def _seconds_to_clock(total_seconds: int) -> str:
+    if total_seconds <= 0:
+        return ""
+    h, rem = divmod(total_seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h > 0 else f"{m}:{s:02d}"
+
+
+def _format_tailor_duration(val: t.Any) -> str:
+    if val is None or val == "":
+        return ""
+    if isinstance(val, datetime.timedelta):
+        return _seconds_to_clock(int(val.total_seconds()))
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return _seconds_to_clock(int(round(val)))
+    s = str(val).strip()
+    if not s:
+        return ""
+    if s.isdigit():
+        return _seconds_to_clock(int(s))
+    m_iso = _ISO_PT_RE.match(s)
+    if m_iso and any(m_iso.groups()):
+        hrs = int(m_iso.group(1) or 0)
+        mins = int(m_iso.group(2) or 0)
+        secs = int(round(float(m_iso.group(3) or 0)))
+        return _seconds_to_clock(hrs * 3600 + mins * 60 + secs)
+    if ":" in s:
+        parts = [p.strip() for p in s.split(":")]
+        if 2 <= len(parts) <= 3 and all(p.isdigit() for p in parts):
+            nums = [int(p) for p in parts]
+            if len(nums) == 3:
+                hrs, mins, secs = nums
+                if hrs == 0 and mins == 0 and secs == 0:
+                    return ""
+                return f"{hrs}:{mins:02d}:{secs:02d}" if hrs > 0 else f"{mins}:{secs:02d}"
+            mins, secs = nums
+            if mins == 0 and secs == 0:
+                return ""
+            return f"{mins}:{secs:02d}"
+    return s
+
+
+def _format_tailor_date(val: t.Any, now: datetime.datetime | None = None) -> str:
+    dt = _parse_tailor_dt(val)
+    if dt is not None:
+        return f"{dt.strftime('%b')} {dt.day}, {dt.year}"
+    if val is None:
+        return ""
+    s = re.sub(r"\s+00:00:00(?:\.0+)?(?:[+-]\d\d:\d\d|Z)?$", "", str(val).strip())
+    return s
+
+
+def _format_tailor_rel_date(val: t.Any, now: datetime.datetime | None = None) -> str:
+    dt = _parse_tailor_dt(val)
+    if dt is None:
+        if val is None:
+            return ""
+        return re.sub(r"\s+00:00:00(?:\.0+)?(?:[+-]\d\d:\d\d|Z)?$", "", str(val).strip())
+    ref = now or datetime.datetime.now(datetime.timezone.utc)
+    delta_sec = max(0, int((ref - dt).total_seconds()))
+    days = delta_sec // 86400
+    if days == 0:
+        if dt.hour == 0 and dt.minute == 0 and dt.second == 0 and dt.microsecond == 0:
+            return "Today"
+        if delta_sec < 3600:
+            mins = max(1, delta_sec // 60)
+            return f"{mins} min ago"
+        hrs = max(1, delta_sec // 3600)
+        return "1 hour ago" if hrs == 1 else f"{hrs} hours ago"
+    if days < 14:
+        return "1 day ago" if days == 1 else f"{days} days ago"
+    if days < 30:
+        wks = max(1, days // 7)
+        return "1 week ago" if wks == 1 else f"{wks} weeks ago"
+    if days < 365:
+        mos = max(1, days // 30)
+        return "1 month ago" if mos == 1 else f"{mos} months ago"
+    yrs = max(1, days // 365)
+    return "1 year ago" if yrs == 1 else f"{yrs} years ago"
+
+
+def _format_tailor_short_age(val: t.Any, now: datetime.datetime | None = None) -> str:
+    dt = _parse_tailor_dt(val)
+    if dt is None:
+        if val is None:
+            return ""
+        s = str(val).strip()
+        if not s:
+            return ""
+        m = _REL_UNIT_RE.match(s)
+        if m:
+            num = m.group(1)
+            u = m.group(2).lower()
+            if u.startswith("sec"):
+                return "now"
+            if u.startswith("min"):
+                return f"{num}m"
+            if u in ("hr", "hour"):
+                return f"{num}h"
+            if u == "day":
+                return f"{num}d"
+            if u in ("wk", "week"):
+                return f"{num}w"
+            if u in ("mo", "month"):
+                return f"{num}mo"
+            return f"{num}y"
+        return s if len(s) <= 8 else ""
+    ref = now or datetime.datetime.now(datetime.timezone.utc)
+    delta_sec = max(0, int((ref - dt).total_seconds()))
+    days = delta_sec // 86400
+    if days == 0:
+        if dt.hour == 0 and dt.minute == 0 and dt.second == 0 and dt.microsecond == 0:
+            return "today"
+        if delta_sec < 3600:
+            return f"{max(1, delta_sec // 60)}m"
+        return f"{max(1, delta_sec // 3600)}h"
+    if days < 7:
+        return f"{days}d"
+    if days < 30:
+        return f"{max(1, days // 7)}w"
+    if days < 365:
+        return f"{max(1, days // 30)}mo"
+    return f"{max(1, days // 365)}y"
+
+
+def _format_tailor_views(val: t.Any) -> str:
+    if val is None or val == "":
+        return ""
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        n = float(val)
+    else:
+        s = str(val).strip()
+        if not s:
+            return ""
+        m = _VIEW_NUM_RE.match(s)
+        if not m:
+            low = s.lower()
+            return s if ("view" in low or "play" in low) else f"{s} views"
+        raw_num = m.group(1).replace(",", "")
+        mult_ch = (m.group(2) or "").upper()
+        try:
+            n = float(raw_num)
+        except ValueError:
+            return s if "view" in s.lower() else f"{s} views"
+        if mult_ch == "K":
+            n *= 1_000
+        elif mult_ch == "M":
+            n *= 1_000_000
+        elif mult_ch == "B":
+            n *= 1_000_000_000
+    n_int = max(0, int(round(n)))
+    if n_int >= 1_000_000_000:
+        num_str = f"{n_int / 1_000_000_000:.1f}".rstrip("0").rstrip(".") + "B"
+    elif n_int >= 1_000_000:
+        num_str = f"{n_int / 1_000_000:.1f}".rstrip("0").rstrip(".") + "M"
+    elif n_int >= 10_000:
+        num_str = f"{round(n_int / 1_000)}K"
+    elif n_int >= 1_000:
+        num_str = f"{n_int / 1_000:.1f}".rstrip("0").rstrip(".") + "K"
+    elif n_int == 1:
+        return "1 view"
+    else:
+        num_str = str(n_int)
+    return f"{num_str} views"
+
+
+def _format_tailor_video_provider(host: t.Any) -> str:
+    h = str(host or "").strip().lower()
+    if h.startswith("www."):
+        h = h[4:]
+    if not h:
+        return "Video"
+    if h in _VIDEO_PROVIDERS:
+        return _VIDEO_PROVIDERS[h]
+    for dom, label in _VIDEO_PROVIDERS.items():
+        if h.endswith("." + dom):
+            return label
+    return h
+
+
+def _format_tailor_video_title(title_html: t.Any, host: t.Any = "") -> Markup:
+    raw = str(title_html or "")
+    h = str(host or "").strip().lower()
+    if h.startswith("www."):
+        h = h[4:]
+    cleaned = raw
+    if h in ("youtube.com", "m.youtube.com", "youtu.be", "youtube-nocookie.com"):
+        cand = _YT_SUFFIX_RE.sub("", cleaned)
+        if re.sub(r"<[^>]+>", "", cand).strip():
+            cleaned = cand
+    elif h == "vimeo.com":
+        cand = _VIMEO_SUFFIX_RE.sub("", cleaned)
+        if re.sub(r"<[^>]+>", "", cand).strip():
+            cleaned = cand
+    return Markup(cleaned)
 
 
 def _discover_palettes() -> dict[str, bytes]:
@@ -448,6 +707,14 @@ class SXNGPlugin(Plugin):
                 return orig_custom_url_for(endpoint, **values)
 
             webapp.custom_url_for = _tailor_custom_url_for
+
+            app.jinja_env.filters["tailor_date"] = _format_tailor_date
+            app.jinja_env.filters["tailor_rel_date"] = _format_tailor_rel_date
+            app.jinja_env.filters["tailor_short_age"] = _format_tailor_short_age
+            app.jinja_env.filters["tailor_duration"] = _format_tailor_duration
+            app.jinja_env.filters["tailor_views"] = _format_tailor_views
+            app.jinja_env.filters["tailor_video_provider"] = _format_tailor_video_provider
+            app.jinja_env.filters["tailor_video_title"] = _format_tailor_video_title
 
             simple_img_dir = os.path.join(app.root_path, webapp.settings["ui"]["static_path"], "themes", "simple", "img")
 

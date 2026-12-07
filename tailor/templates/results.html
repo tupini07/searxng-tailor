@@ -12,12 +12,15 @@
 {% block content %}
 {% include '__TAILOR_THEME__/search.html' %}
 
-{% if results and results|map(attribute='template')|unique|list|count == 1 %}
+{% set is_videos_tab = (selected_categories and selected_categories|count == 1 and 'videos' in selected_categories) %}
+{% if is_videos_tab %}
+  {% set only_template = 'only_template_videos' %}
+{% elif results and results|map(attribute='template')|unique|list|count == 1 and results[0]['template'] != 'videos.html' %}
   {% set only_template = 'only_template_' + results[0]['template']|default('default')|replace('.html', '') %}
 {% else %}
   {% set only_template = '' %}
 {% endif %}
-{% set has_side = (infoboxes and infoboxes|count > 0) %}
+{% set has_side = (infoboxes and infoboxes|count > 0) and not is_videos_tab %}
 
 <div id="results" class="{{ only_template }} {% if has_side %}tailor-has-sidebar{% else %}tailor-no-sidebar{% endif %}">
   {%- if answers -%}
@@ -68,12 +71,37 @@
       </div>
     </section>
     {% endif %}
-    {% for result in results %}
-      {% if result.open_group and not only_template %}<div class="template_group_{{ result['template']|replace('.html', '') }}">{% endif %}
-      {% set index = loop.index %}
-      {% include get_result_template('__TAILOR_THEME__', result['template']) %}
-      {% if result.close_group and not only_template %}</div>{% endif %}
-    {% endfor %}
+    {% if only_template == 'only_template_videos' %}
+      {% if results %}
+      <div class="tailor-videos-grid">
+        {% for result in results %}
+          {% set index = loop.index %}
+          {% include get_result_template('__TAILOR_THEME__', 'videos.html') %}
+        {% endfor %}
+      </div>
+      {% endif %}
+    {% else %}
+      {% for result in results %}
+        {% if result.open_group and not only_template %}
+          <div class="template_group_{{ result['template']|replace('.html', '') }}">
+          {% if result['template'] == 'videos.html' %}
+            <div class="tailor-video-shelf-head">
+              <a class="tailor-video-shelf-link" href="{{ url_for('search') }}?q={{ q|urlencode }}&amp;categories=videos&amp;language={{ current_language }}&amp;time_range={{ time_range }}&amp;safesearch={{ safesearch }}">
+                <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="4" width="15.6" height="12" rx="2.6"/><polygon points="8.4,7.4 13.1,10 8.4,12.6" fill="currentColor" stroke="none"/></svg>
+                <span>{{ _('Videos') }}</span>
+              </a>
+            </div>
+            <div class="tailor-video-shelf-grid">
+          {% endif %}
+        {% endif %}
+        {% set index = loop.index %}
+        {% include get_result_template('__TAILOR_THEME__', result['template']) %}
+        {% if result.close_group and not only_template %}
+          {% if result['template'] == 'videos.html' %}</div>{% endif %}
+          </div>
+        {% endif %}
+      {% endfor %}
+    {% endif %}
     {% if not results and not answers %}
       {% include '__TAILOR_THEME__/messages/no_results.html' %}
     {% endif %}

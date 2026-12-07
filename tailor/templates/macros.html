@@ -61,9 +61,9 @@
 {%- endmacro -%}
 
 {%- macro result_sub_header(result) -%}
-  {%- if result.publishedDate %}<time class="published_date" datetime="{{ result.pubdate }}">{{ result.publishedDate }}</time>{% endif -%}
-  {%- if result.length and not result.thumbnail %}<div class="result_length">{{ _('Length') }}: {{ result.length }}</div>{% endif -%}
-  {%- if result.views %}<div class="result_views">{{ _('Views') }}: {{ result.views }}</div>{% endif -%}
+  {%- if result.publishedDate -%}{%- set fmt_date = result.publishedDate | tailor_date -%}{%- if fmt_date -%}<time class="published_date"{% if result.pubdate %} datetime="{{ result.pubdate }}"{% endif %}>{{ fmt_date }}</time>{%- endif -%}{%- endif -%}
+  {%- if result.length and not result.thumbnail -%}{%- set fmt_len = result.length | tailor_duration -%}{%- if fmt_len -%}<div class="result_length">{{ _('Length') }}: {{ fmt_len }}</div>{%- endif -%}{%- endif -%}
+  {%- if result.views -%}{%- set fmt_views = result.views | tailor_views -%}{%- if fmt_views -%}<div class="result_views">{{ fmt_views }}</div>{%- endif -%}{%- endif -%}
   {%- if result.author %}<div class="result_author">{{ _('Author') }}: {{ result.author }}</div>{% endif -%}
   {%- if result.metadata %}<div class="highlight">{{ result.metadata }}</div>{% endif -%}
 {%- endmacro -%}

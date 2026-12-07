@@ -6,7 +6,7 @@
 {%- endif %}
 {%- if result.content or result.publishedDate %}
   <p class="content">
-    {%- if result.publishedDate -%}{%- set pdate = (result.publishedDate|string).split(" ")[0] if "-" in (result.publishedDate|string) and ":" in (result.publishedDate|string) else result.publishedDate -%}<time class="published_date" datetime="{{ result.pubdate }}">{{ pdate }}</time> {%- endif -%}
+    {%- if result.publishedDate -%}{%- set pdate = result.publishedDate | tailor_date -%}{%- if pdate -%}<time class="published_date"{% if result.pubdate %} datetime="{{ result.pubdate }}"{% endif %}>{{ pdate }}</time> {%- endif -%}{%- endif -%}
     {{- result.content|safe if result.content else '' -}}
   </p>
 {% endif -%}

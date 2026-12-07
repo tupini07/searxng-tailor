@@ -430,6 +430,24 @@
     </div>
   </div>
 
+  <div id="tailor-video-modal" class="tailor-modal-backdrop" hidden>
+    <div class="tailor-modal tailor-video-modal-box" role="dialog" aria-modal="true" aria-labelledby="tailor-video-modal-title">
+      <div class="tailor-video-modal-head">
+        <div class="tailor-video-modal-meta">
+          <h2 id="tailor-video-modal-title" class="tailor-video-modal-title">Video preview</h2>
+          <span id="tailor-video-modal-channel" class="tailor-video-modal-channel" hidden></span>
+        </div>
+        <div class="tailor-video-modal-actions">
+          <a id="tailor-video-modal-ext" class="tailor-video-modal-ext" href="#" target="_blank" rel="noopener noreferrer">Open original ↗</a>
+          <button type="button" class="tailor-modal-close" data-close-video="1" aria-label="Close video preview">×</button>
+        </div>
+      </div>
+      <div class="tailor-video-modal-stage">
+        <iframe id="tailor-video-modal-iframe" title="Video preview player" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>
+      </div>
+    </div>
+  </div>
+
   <script defer src="{{ url_for('static', filename='tailor.js') }}"></script>
   {% block extra_scripts %}{% endblock %}
 </body>
