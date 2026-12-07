@@ -502,12 +502,12 @@ class SXNGPlugin(Plugin):
                 if style not in ("auto", "light", "dark", "black"):
                     return flask.jsonify({"error": "Invalid appearance style"}), 400
 
-                locked = set(searx.get_setting("preferences.lock") or [])
-                if "simple_style" in locked:
-                    return flask.jsonify({"error": "Appearance setting is locked"}), 403
-
                 if not hasattr(sxng_request, "preferences"):
                     return flask.jsonify({"error": "Preferences unavailable"}), 500
+
+                kv_setting = sxng_request.preferences.key_value_settings.get("simple_style")
+                if kv_setting is not None and kv_setting.locked:
+                    return flask.jsonify({"error": "Appearance setting is locked"}), 403
 
                 try:
                     sxng_request.preferences.parse_dict({"simple_style": style})
