@@ -69,7 +69,7 @@ Each plugin in `tailor` is modular—enable all four or pick only the pieces you
    ui:
      default_theme: tailor
      theme_args:
-       simple_style: dark # dark | light | auto
+       simple_style: auto # auto | light | dark | black
 
    plugins:
      searx.plugins.tailor.theme.SXNGPlugin:

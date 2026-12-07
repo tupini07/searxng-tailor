@@ -17,7 +17,7 @@ body.tailor-body {
   --color-backtotop-border: var(--tailor-subtle-border);
   --color-backtotop-background: var(--tailor-bg-elev);
   --color-btn-background: var(--tailor-accent);
-  --color-btn-font: #161618;
+  --color-btn-font: var(--tailor-accent-fg, #161618);
   --color-show-btn-background: var(--tailor-bg-elev);
   --color-show-btn-font: var(--tailor-fg);
   --color-search-border: var(--tailor-input-border);
@@ -62,13 +62,13 @@ body.tailor-body {
   --color-result-detail-loader-border: var(--tailor-accent);
   --color-result-detail-loader-border-top: transparent;
   --color-result-image-span-font: var(--tailor-fg);
-  --color-result-image-span-font-selected: #161618;
+  --color-result-image-span-font-selected: var(--tailor-accent-fg, #161618);
   --color-result-image-background: var(--tailor-bg-elev);
-  --color-settings-tr-hover: rgba(255, 255, 255, 0.03);
+  --color-settings-tr-hover: var(--tailor-pill-bg, rgba(255, 255, 255, 0.04));
   --color-settings-engine-description-font: var(--tailor-crumb);
   --color-settings-engine-group-background: var(--tailor-bg);
   --color-settings-table-group-background: var(--tailor-bg);
-  --color-settings-return-font: #161618;
+  --color-settings-return-font: var(--tailor-accent-fg, #161618);
   --color-toolkit-badge-font: var(--tailor-fg);
   --color-toolkit-badge-background: var(--tailor-date-bg);
   --color-toolkit-kbd-font: var(--tailor-fg);
@@ -195,7 +195,7 @@ body.tailor-body .tailor-avatar-badge {
   height: 22px !important;
   border-radius: 50% !important;
   background: var(--tailor-accent) !important;
-  color: #161618 !important;
+  color: var(--tailor-accent-fg, #161618) !important;
   font-weight: 700 !important;
   font-size: 0.76rem !important;
   line-height: 1 !important;
@@ -461,7 +461,7 @@ body.tailor-body .search_box .autocomplete ul li.active {
 }
 .tailor-ac-fill:hover {
   color: var(--tailor-fg) !important;
-  background: rgba(255, 255, 255, 0.08) !important;
+  background: var(--tailor-pill-bg, rgba(255, 255, 255, 0.08)) !important;
 }
 
 /* Search-in-progress spinner inside #send_search (home & results pages) */
@@ -1178,7 +1178,7 @@ html body.tailor-body .tabs > input:checked ~ label {
 html body.tailor-body .tabs > input:checked + label,
 body.tailor-body .tabs > label.active {
   background: var(--tailor-accent) !important;
-  color: #161618 !important;
+  color: var(--tailor-accent-fg, #161618) !important;
   border-color: var(--tailor-accent) !important;
   font-weight: 600 !important;
 }
@@ -1337,7 +1337,7 @@ body.tailor-body input.checkbox-onoff.reversed-checkbox[type="checkbox"]:not(:ch
 body.tailor-body input.checkbox-onoff:not(.reversed-checkbox)[type="checkbox"]:checked::before,
 body.tailor-body input.checkbox-onoff.reversed-checkbox[type="checkbox"]:not(:checked)::before {
   left: 20px !important;
-  background: #161618 !important;
+  background: var(--tailor-accent-fg, #161618) !important;
 }
 
 /* Preferences Tables (Engines, Answerers, Cookies) */
@@ -1426,7 +1426,7 @@ body.preferences_endpoint div.selectable_url pre {
 }
 .tailor-btn-primary {
   background: var(--tailor-accent) !important;
-  color: #161618 !important;
+  color: var(--tailor-accent-fg, #161618) !important;
   border: none !important;
   border-radius: 999px !important;
   padding: 9px 20px !important;
@@ -1610,7 +1610,7 @@ body.preferences_endpoint div.selectable_url pre {
 }
 .tailor-add-domain button {
   background: var(--tailor-accent);
-  color: #151517;
+  color: var(--tailor-accent-fg, #151517);
   border: none;
   border-radius: 8px;
   padding: 7px 14px;
@@ -1744,7 +1744,7 @@ body.preferences_endpoint div.selectable_url pre {
 }
 .tailor-primary-btn {
   background: var(--tailor-accent);
-  color: #161618;
+  color: var(--tailor-accent-fg, #161618);
   border: none;
   border-radius: 8px;
   padding: 9px 14px;
@@ -2072,7 +2072,7 @@ body.preferences_endpoint div.selectable_url pre {
 }
 .tailor-add-bang button {
   background: var(--tailor-accent);
-  color: #151517;
+  color: var(--tailor-accent-fg, #151517);
   border: none;
   border-radius: 8px;
   padding: 7px 13px;
@@ -2169,7 +2169,7 @@ body.preferences_endpoint div.selectable_url pre {
 }
 .tailor-admin-create button {
   background: var(--tailor-accent);
-  color: #151517;
+  color: var(--tailor-accent-fg, #151517);
   border: none;
   border-radius: 8px;
   padding: 7px 13px;
@@ -3191,6 +3191,91 @@ body.tailor-body #links_on_top.tailor-top-links .tailor-top-assistant-link svg {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.tailor-nav-appearance {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 2px 3px 2px;
+}
+.tailor-theme-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  margin: 0 4px;
+  background: var(--tailor-bg);
+  border: 1px solid var(--tailor-subtle-border);
+  border-radius: 9px;
+}
+.tailor-theme-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tailor-tab);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.13s, background 0.13s, border-color 0.13s;
+}
+.tailor-theme-seg-btn:hover {
+  color: var(--tailor-fg);
+}
+.tailor-theme-seg-btn.is-active {
+  background: var(--tailor-bg-elev);
+  border-color: var(--tailor-input-border);
+  color: var(--tailor-fg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.tailor-theme-seg-btn.is-active svg {
+  color: var(--tailor-accent);
+}
+
+/* Light-mode & Auto-light contrast refinements */
+html.theme-light .tailor-nav-menu,
+html.theme-light .tailor-popover,
+html.theme-light .tailor-pr-popover {
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.13);
+}
+html.theme-light .tailor-pw-msg {
+  color: #b91c1c;
+}
+html.theme-light .tailor-pw-msg.is-ok {
+  color: #15803d;
+}
+html.theme-light .tailor-admin-act-btn.is-danger:hover {
+  color: #b91c1c;
+}
+html.theme-light .tailor-pr-ok,
+html.theme-light .tailor-pr-action-pill.is-copied {
+  color: #15803d;
+}
+@media (prefers-color-scheme: light) {
+  html.theme-auto .tailor-nav-menu,
+  html.theme-auto .tailor-popover,
+  html.theme-auto .tailor-pr-popover {
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.13);
+  }
+  html.theme-auto .tailor-pw-msg {
+    color: #b91c1c;
+  }
+  html.theme-auto .tailor-pw-msg.is-ok {
+    color: #15803d;
+  }
+  html.theme-auto .tailor-admin-act-btn.is-danger:hover {
+    color: #b91c1c;
+  }
+  html.theme-auto .tailor-pr-ok,
+  html.theme-auto .tailor-pr-action-pill.is-copied {
+    color: #15803d;
+  }
+}
 body.results_endpoint .tailor-assistant-tab-link {
   text-decoration: none !important;
 }
@@ -3780,7 +3865,7 @@ body.tailor_assistant_page_endpoint > main {
   height: 21px;
   border-radius: 50%;
   background: var(--tailor-accent);
-  color: #161618;
+  color: var(--tailor-accent-fg, #161618);
   font-size: 0.74rem;
   font-weight: 700;
   display: inline-flex;
@@ -4614,7 +4699,7 @@ body.tailor_assistant_page_endpoint > main {
   border-radius: 50%;
   border: none;
   background: var(--tailor-accent);
-  color: #161618;
+  color: var(--tailor-accent-fg, #161618);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4967,7 +5052,7 @@ body.tailor_proofread_page_endpoint > main {
 .tailor-pr-run-btn:hover {
   background: var(--tailor-accent);
   border-color: var(--tailor-accent);
-  color: #161618;
+  color: var(--tailor-accent-fg, #161618);
 }
 .tailor-pr-run-btn.is-stop {
   background: rgba(235, 87, 87, 0.16);
@@ -5058,15 +5143,27 @@ body.tailor_proofread_page_endpoint > main {
   border-radius: 3px;
   padding: 1px 2px;
 }
-html[data-tailor-flavor="latte"] .tailor-pr-del {
+html.theme-light .tailor-pr-del {
   background: rgba(210, 45, 57, 0.14);
   color: #a11a26;
   border-bottom-color: rgba(210, 45, 57, 0.72);
 }
-html[data-tailor-flavor="latte"] .tailor-pr-ins {
+html.theme-light .tailor-pr-ins {
   background: rgba(30, 148, 76, 0.15);
   color: #136835;
   border-bottom-color: rgba(30, 148, 76, 0.72);
+}
+@media (prefers-color-scheme: light) {
+  html.theme-auto .tailor-pr-del {
+    background: rgba(210, 45, 57, 0.14);
+    color: #a11a26;
+    border-bottom-color: rgba(210, 45, 57, 0.72);
+  }
+  html.theme-auto .tailor-pr-ins {
+    background: rgba(30, 148, 76, 0.15);
+    color: #136835;
+    border-bottom-color: rgba(30, 148, 76, 0.72);
+  }
 }
 .tailor-pr-hunk:hover .tailor-pr-del,
 .tailor-pr-hunk:hover .tailor-pr-ins {

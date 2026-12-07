@@ -515,6 +515,25 @@ def get_active_user() -> dict[str, t.Any] | None:
     return getattr(flask.g, "tailor_user", None)
 
 
+def save_user_preferences(user_id: int, prefs: Preferences, response: flask.Response) -> dict[str, str]:
+    prefs_dict = _serialize_preferences(prefs)
+    now = int(time.time())
+    _ensure_db()
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE users SET prefs_json = ?, prefs_rev = prefs_rev + 1, updated_at = ? WHERE id = ? RETURNING prefs_rev",
+            (json.dumps(prefs_dict), now, user_id),
+        )
+        row = cur.fetchone()
+        new_rev = int(row["prefs_rev"]) if row else 1
+    user = get_active_user()
+    if user and user["id"] == user_id:
+        user["prefs_dict"] = prefs_dict
+        user["prefs_rev"] = new_rev
+    _set_prefs_rev_cookie(response, new_rev)
+    return prefs_dict
+
+
 def save_user_ai(user_id: int, ai_cfg: dict[str, t.Any]) -> dict[str, t.Any]:
     now = int(time.time())
     _ensure_db()
@@ -1171,16 +1190,7 @@ class SXNGPlugin(Plugin):
                     req.args.get("preferences_preview_only") != "true"
                 )
                 if (saved_via_post or saved_via_link) and hasattr(req, "preferences"):
-                    prefs_dict = _serialize_preferences(req.preferences)
-                    now = int(time.time())
-                    with _connect() as conn:
-                        cur = conn.execute(
-                            "UPDATE users SET prefs_json = ?, prefs_rev = prefs_rev + 1, updated_at = ? WHERE id = ? RETURNING prefs_rev",
-                            (json.dumps(prefs_dict), now, user["id"]),
-                        )
-                        row = cur.fetchone()
-                        new_rev = int(row["prefs_rev"]) if row else user["prefs_rev"] + 1
-                    _set_prefs_rev_cookie(response, new_rev)
+                    save_user_preferences(user["id"], req.preferences, response)
                     return response
 
             if ep == "clear_cookies":

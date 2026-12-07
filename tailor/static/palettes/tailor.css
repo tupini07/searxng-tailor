@@ -3,8 +3,10 @@
 :root,
 html.theme-dark,
 html.theme-auto {
+  color-scheme: dark;
   --tailor-bg: #19191b;
   --tailor-bg-elev: #232327;
+  --tailor-pill-bg: rgba(255, 255, 255, 0.06);
   --tailor-input-bg: #26262a;
   --tailor-input-border: #45454d;
   --tailor-input-focus: #d89e28;
@@ -23,21 +25,26 @@ html.theme-auto {
   --tailor-tab: #a2a2ad;
   --tailor-tab-active: #ffffff;
   --tailor-accent: #ffb319;
+  --tailor-accent-fg: #161618;
   --tailor-danger: #ef6461;
   --tailor-spine: 136px;
 }
 
 html.theme-black {
+  color-scheme: dark;
   --tailor-bg: #0e0e10;
   --tailor-bg-elev: #18181b;
+  --tailor-pill-bg: rgba(255, 255, 255, 0.06);
   --tailor-input-bg: #1b1b1f;
   --tailor-input-border: #36363d;
   --tailor-subtle-border: #242429;
 }
 
 html.theme-light {
+  color-scheme: light;
   --tailor-bg: #fcfcfa;
   --tailor-bg-elev: #ffffff;
+  --tailor-pill-bg: rgba(0, 0, 0, 0.05);
   --tailor-input-bg: #ffffff;
   --tailor-input-border: #d4d4d8;
   --tailor-input-focus: #d08c18;
@@ -56,12 +63,15 @@ html.theme-light {
   --tailor-tab: #63636b;
   --tailor-tab-active: #18181b;
   --tailor-accent: #d98b00;
+  --tailor-accent-fg: #161618;
 }
 
 @media (prefers-color-scheme: light) {
   html.theme-auto {
+    color-scheme: light;
     --tailor-bg: #fcfcfa;
     --tailor-bg-elev: #ffffff;
+    --tailor-pill-bg: rgba(0, 0, 0, 0.05);
     --tailor-input-bg: #ffffff;
     --tailor-input-border: #d4d4d8;
     --tailor-input-focus: #d08c18;
@@ -80,5 +90,6 @@ html.theme-light {
     --tailor-tab: #63636b;
     --tailor-tab-active: #18181b;
     --tailor-accent: #d98b00;
+    --tailor-accent-fg: #161618;
   }
 }

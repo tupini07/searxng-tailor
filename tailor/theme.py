@@ -314,7 +314,7 @@ class SXNGPlugin(Plugin):
                 if not req_theme and hasattr(sxng_request, "preferences"):
                     req_theme = str(sxng_request.preferences.get_value("theme") or "")
                 if not req_style and hasattr(sxng_request, "preferences"):
-                    req_style = str(sxng_request.preferences.get_value("simple_style") or "dark")
+                    req_style = str(sxng_request.preferences.get_value("simple_style") or "auto")
                 pal = palette_bg_colors.get(req_theme) or next(iter(palette_bg_colors.values()), {"dark": "#19191b", "black": "#0e0e10", "light": "#fcfcfa"})
                 bg = pal["light"] if req_style == "light" else (pal["black"] if req_style == "black" else pal["dark"])
 
@@ -485,6 +485,43 @@ class SXNGPlugin(Plugin):
                     response.set_cookie("theme", webapp.settings["ui"]["default_theme"], samesite="Lax", path="/")
                 return response
 
+            @app.route("/tailor/appearance", methods=["POST"], endpoint="tailor_set_appearance")
+            def tailor_set_appearance():
+                if flask.request.headers.get("X-Tailor-Sync") != "1":
+                    return flask.jsonify({"error": "Missing sync header"}), 400
+                try:
+                    from searx.plugins.tailor.accounts import _require_csrf, save_user_preferences
+                except Exception:
+                    _require_csrf = None
+                    save_user_preferences = None
+                if _require_csrf is not None and not _require_csrf():
+                    return flask.jsonify({"error": "Cross-origin request blocked"}), 403
+
+                data = flask.request.get_json(silent=True) or {}
+                style = str(data.get("style") or "").strip().lower()
+                if style not in ("auto", "light", "dark", "black"):
+                    return flask.jsonify({"error": "Invalid appearance style"}), 400
+
+                locked = set(searx.get_setting("preferences.lock") or [])
+                if "simple_style" in locked:
+                    return flask.jsonify({"error": "Appearance setting is locked"}), 403
+
+                if not hasattr(sxng_request, "preferences"):
+                    return flask.jsonify({"error": "Preferences unavailable"}), 500
+
+                try:
+                    sxng_request.preferences.parse_dict({"simple_style": style})
+                except Exception:
+                    return flask.jsonify({"error": "Failed to apply appearance"}), 400
+
+                resp = flask.jsonify({"ok": True, "style": style})
+                resp.headers["Cache-Control"] = "no-store"
+                sxng_request.preferences.save(resp)
+                user = getattr(flask.g, "tailor_user", None)
+                if user is not None and save_user_preferences is not None:
+                    save_user_preferences(user["id"], sxng_request.preferences, resp)
+                return resp
+
             @app.context_processor
             def _tailor_theme_ctx():
                 req = flask.request
@@ -501,10 +538,10 @@ class SXNGPlugin(Plugin):
                         ai_ready = False
 
                 cur_theme = "tailor"
-                cur_style = "dark"
+                cur_style = "auto"
                 if hasattr(sxng_request, "preferences"):
                     cur_theme = str(sxng_request.preferences.get_value("theme") or "tailor")
-                    cur_style = str(sxng_request.preferences.get_value("simple_style") or "dark")
+                    cur_style = str(sxng_request.preferences.get_value("simple_style") or "auto")
                 pal = palette_bg_colors.get(cur_theme) or next(
                     iter(palette_bg_colors.values()),
                     {"dark": "#19191b", "black": "#0e0e10", "light": "#fcfcfa"},

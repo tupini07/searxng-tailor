@@ -4,8 +4,10 @@
 html.theme-dark,
 html.theme-auto,
 html.theme-black {
+  color-scheme: dark;
   --tailor-bg: #1e1e2e;
   --tailor-bg-elev: #28283d;
+  --tailor-pill-bg: rgba(255, 255, 255, 0.06);
   --tailor-input-bg: #2a2b3f;
   --tailor-input-border: #45475a;
   --tailor-input-focus: #cba6f7;
@@ -24,13 +26,16 @@ html.theme-black {
   --tailor-tab: #9399b2;
   --tailor-tab-active: #cdd6f4;
   --tailor-accent: #cba6f7;
+  --tailor-accent-fg: #161618;
   --tailor-danger: #f38ba8;
   --tailor-spine: 136px;
 }
 
 html.theme-light {
+  color-scheme: light;
   --tailor-bg: #eff1f5;
   --tailor-bg-elev: #ffffff;
+  --tailor-pill-bg: rgba(0, 0, 0, 0.05);
   --tailor-input-bg: #ffffff;
   --tailor-input-border: #bcc0cc;
   --tailor-input-focus: #8839ef;
@@ -49,14 +54,17 @@ html.theme-light {
   --tailor-tab: #6c6f85;
   --tailor-tab-active: #4c4f69;
   --tailor-accent: #8839ef;
+  --tailor-accent-fg: #ffffff;
   --tailor-danger: #d20f39;
   --tailor-spine: 136px;
 }
 
 @media (prefers-color-scheme: light) {
   html.theme-auto {
+    color-scheme: light;
     --tailor-bg: #eff1f5;
     --tailor-bg-elev: #ffffff;
+    --tailor-pill-bg: rgba(0, 0, 0, 0.05);
     --tailor-input-bg: #ffffff;
     --tailor-input-border: #bcc0cc;
     --tailor-input-focus: #8839ef;
@@ -75,6 +83,7 @@ html.theme-light {
     --tailor-tab: #6c6f85;
     --tailor-tab-active: #4c4f69;
     --tailor-accent: #8839ef;
+    --tailor-accent-fg: #ffffff;
     --tailor-danger: #d20f39;
   }
 }

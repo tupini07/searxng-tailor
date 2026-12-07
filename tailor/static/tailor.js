@@ -537,6 +537,71 @@
     }
   });
 
+  const applyAppearanceDom = (style) => {
+    const root = document.documentElement;
+    ["theme-auto", "theme-light", "theme-dark", "theme-black"].forEach((cls) => root.classList.remove(cls));
+    root.classList.add(`theme-${style}`);
+    document.querySelectorAll("[data-set-theme-style]").forEach((btn) => {
+      const btnStyle = btn.getAttribute("data-set-theme-style");
+      const active = btnStyle === style || (style === "black" && btnStyle === "dark");
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    const prefSelect = document.querySelector('select[name="simple_style"]');
+    if (prefSelect && prefSelect.value !== style) {
+      prefSelect.value = style;
+    }
+    if (navMenu && document.head) {
+      const darkHex = navMenu.getAttribute("data-pwa-dark") || "#19191b";
+      const lightHex = navMenu.getAttribute("data-pwa-light") || "#fcfcfa";
+      document.head.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.remove());
+      if (style === "auto") {
+        [
+          ["(prefers-color-scheme: dark)", darkHex],
+          ["(prefers-color-scheme: light)", lightHex],
+        ].forEach(([media, color]) => {
+          const m = document.createElement("meta");
+          m.name = "theme-color";
+          m.media = media;
+          m.content = color;
+          document.head.appendChild(m);
+        });
+      } else {
+        const m = document.createElement("meta");
+        m.name = "theme-color";
+        m.content = style === "light" ? lightHex : darkHex;
+        document.head.appendChild(m);
+      }
+      const statusMeta = document.head.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+      if (statusMeta) {
+        statusMeta.content = style === "light" ? "default" : "black-translucent";
+      }
+    }
+  };
+
+  const persistAppearance = async (style) => {
+    applyAppearanceDom(style);
+    try {
+      await fetch(apiUrl("tailor/appearance"), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Tailor-Sync": "1",
+        },
+        body: JSON.stringify({ style }),
+      });
+    } catch (_) {}
+  };
+
+  const prefStyleSelect = document.querySelector('select[name="simple_style"]');
+  if (prefStyleSelect) {
+    prefStyleSelect.addEventListener("change", () => {
+      const val = prefStyleSelect.value;
+      if (val) applyAppearanceDom(val);
+    });
+  }
+
   const openAccountModal = () => {
     if (!accountModal) return;
     closePopover();
@@ -553,6 +618,14 @@
       e.preventDefault();
       e.stopPropagation();
       toggleNavMenu(navBtn);
+      return;
+    }
+    const styleBtn = e.target.closest("[data-set-theme-style]");
+    if (styleBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const chosen = styleBtn.getAttribute("data-set-theme-style");
+      if (chosen) persistAppearance(chosen);
       return;
     }
     if (navMenu && !navMenu.hidden && !e.target.closest("#tailor-nav-menu")) {

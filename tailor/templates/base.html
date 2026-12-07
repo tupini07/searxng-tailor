@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html class="no-js theme-{{ preferences.get_value('simple_style') or 'dark' }} center-alignment-{{ preferences.get_value('center_alignment') and 'yes' or 'no' }}" lang="{{ locale_rfc5646 }}" {% if rtl %} dir="rtl"{% endif %}>
+<html class="no-js theme-{{ preferences.get_value('simple_style') or 'auto' }} center-alignment-{{ preferences.get_value('center_alignment') and 'yes' or 'no' }}" lang="{{ locale_rfc5646 }}" {% if rtl %} dir="rtl"{% endif %}>
 <head>
   <meta charset="UTF-8">
   <meta name="endpoint" content="{{ endpoint }}">
@@ -8,7 +8,7 @@
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noarchive">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  {% set _pwa_style = tailor_pwa_style | default('dark') %}
+  {% set _pwa_style = tailor_pwa_style | default('auto') %}
   {% set _pwa_dark = tailor_pwa_bg_dark | default('#19191b') %}
   {% set _pwa_light = tailor_pwa_bg_light | default('#fcfcfa') %}
   {% if _pwa_style == 'light' %}
@@ -90,7 +90,7 @@
     {% block content %}{% endblock %}
   </main>
 
-  <div id="tailor-nav-menu" class="tailor-nav-menu" role="menu" aria-label="Tools &amp; settings" hidden>
+  <div id="tailor-nav-menu" class="tailor-nav-menu" role="menu" aria-label="Tools &amp; settings" data-pwa-dark="{{ _pwa_dark }}" data-pwa-light="{{ _pwa_light }}" hidden>
     {% if tailor_ai_enabled | default(false) %}
     <div id="tailor-nav-tools-group" class="tailor-nav-group"{% if not (tailor_ai_ready | default(false)) %} hidden{% endif %} data-ai-ready-only="1">
       <div class="tailor-nav-section-label">Tools</div>
@@ -152,6 +152,24 @@
         </span>
       </button>
       {% endif %}
+    </div>
+    <div class="tailor-nav-divider" role="separator"></div>
+    <div class="tailor-nav-appearance">
+      <div class="tailor-nav-section-label">Appearance</div>
+      <div class="tailor-theme-seg" role="group" aria-label="Theme appearance">
+        <button type="button" class="tailor-theme-seg-btn{% if _pwa_style == 'auto' %} is-active{% endif %}" data-set-theme-style="auto" aria-pressed="{{ 'true' if _pwa_style == 'auto' else 'false' }}" title="Follow system dark/light mode">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11a5.5 5.5 0 0 0 0-11z" fill="currentColor" stroke="none"/></svg>
+          <span>Auto</span>
+        </button>
+        <button type="button" class="tailor-theme-seg-btn{% if _pwa_style == 'light' %} is-active{% endif %}" data-set-theme-style="light" aria-pressed="{{ 'true' if _pwa_style == 'light' else 'false' }}" title="Always use light mode">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.9"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.15 1.15M11.45 11.45l1.15 1.15M12.6 3.4l-1.15 1.15M4.55 11.45L3.4 12.6"/></svg>
+          <span>Light</span>
+        </button>
+        <button type="button" class="tailor-theme-seg-btn{% if _pwa_style in ('dark', 'black') %} is-active{% endif %}" data-set-theme-style="dark" aria-pressed="{{ 'true' if _pwa_style in ('dark', 'black') else 'false' }}" title="Always use dark mode">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z"/></svg>
+          <span>Dark</span>
+        </button>
+      </div>
     </div>
   </div>
 
