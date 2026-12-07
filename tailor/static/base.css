@@ -405,9 +405,34 @@ body.tailor-body form#search.is-searching #search_view:focus-within .search_box 
   border-top: none !important;
   border-radius: 0 0 22px 22px !important;
   box-shadow: 0 20px 42px rgba(0, 0, 0, 0.5) !important;
-  clip-path: inset(0 -60px -60px -60px);
   z-index: 1200 !important;
   box-sizing: border-box !important;
+}
+html.theme-light body.tailor-body .search_box:focus-within:has(.autocomplete.open li:not(.no-item-found)),
+html.theme-light body.tailor-body #search_view:focus-within .search_box:has(.autocomplete.open li:not(.no-item-found)),
+html.theme-light body.tailor-body form#search.is-searching .search_box:focus-within:has(.autocomplete.open li:not(.no-item-found)),
+html.theme-light body.tailor-body form#search.is-searching #search_view:focus-within .search_box:has(.autocomplete.open li:not(.no-item-found)) {
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08) !important;
+}
+html.theme-light body.tailor-body .search_box:focus-within .autocomplete.open:has(li:not(.no-item-found)),
+html.theme-light body.tailor-body #search_view:focus-within .search_box .autocomplete.open:has(li:not(.no-item-found)),
+html.theme-light body.tailor-body form#search.is-searching .search_box:focus-within .autocomplete.open:has(li:not(.no-item-found)),
+html.theme-light body.tailor-body form#search.is-searching #search_view:focus-within .search_box .autocomplete.open:has(li:not(.no-item-found)) {
+  box-shadow: 0 18px 34px rgba(15, 23, 42, 0.12) !important;
+}
+@media (prefers-color-scheme: light) {
+  html.theme-auto body.tailor-body .search_box:focus-within:has(.autocomplete.open li:not(.no-item-found)),
+  html.theme-auto body.tailor-body #search_view:focus-within .search_box:has(.autocomplete.open li:not(.no-item-found)),
+  html.theme-auto body.tailor-body form#search.is-searching .search_box:focus-within:has(.autocomplete.open li:not(.no-item-found)),
+  html.theme-auto body.tailor-body form#search.is-searching #search_view:focus-within .search_box:has(.autocomplete.open li:not(.no-item-found)) {
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08) !important;
+  }
+  html.theme-auto body.tailor-body .search_box:focus-within .autocomplete.open:has(li:not(.no-item-found)),
+  html.theme-auto body.tailor-body #search_view:focus-within .search_box .autocomplete.open:has(li:not(.no-item-found)),
+  html.theme-auto body.tailor-body form#search.is-searching .search_box:focus-within .autocomplete.open:has(li:not(.no-item-found)),
+  html.theme-auto body.tailor-body form#search.is-searching #search_view:focus-within .search_box .autocomplete.open:has(li:not(.no-item-found)) {
+    box-shadow: 0 18px 34px rgba(15, 23, 42, 0.12) !important;
+  }
 }
 body.tailor-body .search_box .autocomplete ul,
 body.tailor-body #search_view:focus-within .search_box .autocomplete ul {
