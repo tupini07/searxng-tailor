@@ -561,8 +561,23 @@
       clearSearchPending();
     });
   }
+  const acWrap = document.querySelector(".search_box .autocomplete");
   if (acList && qInput) {
+    const clearAutocomplete = () => {
+      acList.replaceChildren();
+      acWrap?.classList.remove("open");
+    };
+
     const decorateAutocomplete = () => {
+      const emptyMarkers = acList.querySelectorAll("li.no-item-found");
+      if (emptyMarkers.length) {
+        emptyMarkers.forEach((li) => li.remove());
+      }
+      if (!acList.querySelector("li:not(.no-item-found)")) {
+        acWrap?.classList.remove("open");
+        return;
+      }
+
       acList.querySelectorAll("li:not(.no-item-found):not([data-tailor-ac])").forEach((li) => {
         const raw = li.textContent || "";
         li.setAttribute("data-tailor-ac", "1");
@@ -599,6 +614,13 @@
       });
     };
     new MutationObserver(decorateAutocomplete).observe(acList, { childList: true });
+
+    qInput.addEventListener("input", () => {
+      if (qInput.value.trim().length < 2) {
+        clearAutocomplete();
+      }
+    });
+    document.getElementById("clear_search")?.addEventListener("click", clearAutocomplete);
   }
 
   if (domainsModal) fetchRules();
