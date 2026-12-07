@@ -2099,6 +2099,197 @@ body.preferences_endpoint div.selectable_url pre {
   color: var(--tailor-crumb);
   padding: 4px 0;
 }
+.tailor-profile-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tailor-admin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: color-mix(in srgb, var(--tailor-accent) 16%, transparent);
+  color: var(--tailor-accent);
+  border: 1px solid color-mix(in srgb, var(--tailor-accent) 36%, transparent);
+}
+.tailor-pw-panel[hidden],
+.tailor-admin-badge[hidden],
+.tailor-admin-section[hidden],
+.tailor-admin-inline-panel[hidden] {
+  display: none;
+}
+.tailor-admin-section {
+  border-top: 1px solid var(--tailor-subtle-border);
+  margin-top: 16px;
+  padding-top: 14px;
+}
+.tailor-admin-count {
+  font-weight: 500;
+  font-size: 0.8rem;
+  color: var(--tailor-crumb);
+}
+.tailor-admin-create {
+  display: flex;
+  gap: 7px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.tailor-admin-create input {
+  flex: 1 1 135px;
+  min-width: 0;
+  background: var(--tailor-bg);
+  border: 1px solid var(--tailor-input-border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  color: var(--tailor-fg);
+  font-size: 16px;
+  outline: none;
+}
+.tailor-admin-create input:focus {
+  border-color: var(--tailor-accent);
+}
+.tailor-admin-create button {
+  background: var(--tailor-accent);
+  color: #151517;
+  border: none;
+  border-radius: 8px;
+  padding: 7px 13px;
+  font-weight: 600;
+  font-size: 0.83rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tailor-admin-create button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+.tailor-admin-users-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.tailor-admin-user-card {
+  background: var(--tailor-bg);
+  border: 1px solid var(--tailor-subtle-border);
+  border-radius: 10px;
+  padding: 9px 11px;
+}
+.tailor-admin-user-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tailor-admin-user-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.tailor-admin-user-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tailor-admin-user-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tailor-admin-username {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--tailor-fg);
+}
+.tailor-admin-pill {
+  font-size: 0.67rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--tailor-surface);
+  border: 1px solid var(--tailor-subtle-border);
+  color: var(--tailor-crumb);
+}
+.tailor-admin-pill.is-accent {
+  background: color-mix(in srgb, var(--tailor-accent) 15%, transparent);
+  border-color: color-mix(in srgb, var(--tailor-accent) 34%, transparent);
+  color: var(--tailor-accent);
+}
+.tailor-admin-user-meta {
+  font-size: 0.73rem;
+  color: var(--tailor-crumb);
+}
+.tailor-admin-user-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.tailor-admin-act-btn {
+  padding: 4px 9px;
+  font-size: 0.76rem;
+}
+.tailor-admin-act-btn.is-danger:hover {
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+}
+.tailor-admin-inline-panel {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--tailor-subtle-border);
+  flex-wrap: wrap;
+}
+.tailor-admin-inline-input {
+  flex: 1 1 160px;
+  min-width: 0;
+  background: var(--tailor-surface);
+  border: 1px solid var(--tailor-input-border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  color: var(--tailor-fg);
+  font-size: 16px;
+  outline: none;
+}
+.tailor-admin-inline-input:focus {
+  border-color: var(--tailor-accent);
+}
+.tailor-admin-inline-save {
+  width: auto !important;
+  padding: 6px 12px !important;
+  font-size: 0.78rem !important;
+}
+.tailor-admin-confirm-text {
+  flex: 1 1 160px;
+  font-size: 0.78rem;
+  color: var(--tailor-fg);
+}
+.tailor-danger-btn {
+  background: #dc2626;
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  padding: 5px 11px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tailor-danger-btn:hover {
+  background: #ef4444;
+}
+.tailor-danger-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
 .tailor-bang-row {
   display: flex;
   align-items: center;

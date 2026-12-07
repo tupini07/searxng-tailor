@@ -46,6 +46,11 @@ REQUIRE_AUTH = os.environ.get("SEARXNG_TAILOR_REQUIRE_AUTH", "false").strip().lo
     "yes",
     "on",
 )
+ADMIN_USERNAMES = frozenset(
+    u.strip().lower()
+    for u in os.environ.get("SEARXNG_TAILOR_ADMINS", "").split(",")
+    if u.strip()
+)
 MIN_PASSWORD_LEN = max(
     4,
     int(os.environ.get("SEARXNG_TAILOR_MIN_PASSWORD_LEN", "8" if REQUIRE_AUTH else "4")),
@@ -164,6 +169,7 @@ def _ensure_db() -> None:
                     domains_json TEXT NOT NULL,
                     bangs_json TEXT NOT NULL DEFAULT '{}',
                     ai_json TEXT NOT NULL DEFAULT '{}',
+                    is_admin INTEGER NOT NULL DEFAULT 0,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL
                 );
@@ -195,7 +201,48 @@ def _ensure_db() -> None:
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
             if "ai_json" not in cols:
                 conn.execute("ALTER TABLE users ADD COLUMN ai_json TEXT NOT NULL DEFAULT '{}'")
+            if "is_admin" not in cols:
+                conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
         _DB_INITIALIZED = True
+
+
+def _is_user_admin(username: str, db_flag: int | bool = 0) -> bool:
+    return bool(db_flag) or (str(username or "").strip().lower() in ADMIN_USERNAMES)
+
+
+def _list_admin_users(conn: sqlite3.Connection, current_user_id: int) -> list[dict[str, t.Any]]:
+    now = int(time.time())
+    rows = conn.execute(
+        """
+        SELECT
+            u.id,
+            u.username,
+            u.is_admin,
+            u.created_at,
+            (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?) AS active_sessions,
+            (SELECT COALESCE(SUM(h.count), 0) FROM user_search_hourly h WHERE h.user_id = u.id) AS total_searches
+        FROM users u
+        ORDER BY u.id ASC
+        """,
+        (now,),
+    ).fetchall()
+    out: list[dict[str, t.Any]] = []
+    for r in rows:
+        uname = str(r["username"])
+        env_admin = uname.strip().lower() in ADMIN_USERNAMES
+        out.append(
+            {
+                "id": int(r["id"]),
+                "username": uname,
+                "is_admin": bool(r["is_admin"]) or env_admin,
+                "env_admin": env_admin,
+                "is_self": int(r["id"]) == int(current_user_id),
+                "created_at": int(r["created_at"]),
+                "active_sessions": int(r["active_sessions"]),
+                "total_searches": int(r["total_searches"]),
+            }
+        )
+    return out
 
 
 def _token_hash(token: str) -> str:
@@ -404,7 +451,7 @@ def _load_session_user(token: str) -> dict[str, t.Any] | None:
     with _connect() as conn:
         row = conn.execute(
             """
-            SELECT u.id, u.username, u.prefs_json, u.prefs_rev, u.domains_json, u.bangs_json, u.ai_json, s.expires_at
+            SELECT u.id, u.username, u.is_admin, u.prefs_json, u.prefs_rev, u.domains_json, u.bangs_json, u.ai_json, s.expires_at
             FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token_hash = ? AND s.expires_at > ?
@@ -452,6 +499,7 @@ def _load_session_user(token: str) -> dict[str, t.Any] | None:
     return {
         "id": int(row["id"]),
         "username": str(row["username"]),
+        "is_admin": _is_user_admin(str(row["username"]), row["is_admin"]),
         "prefs_dict": prefs_dict,
         "prefs_rev": int(row["prefs_rev"]),
         "domains": domains,
@@ -1179,6 +1227,7 @@ class SXNGPlugin(Plugin):
             base_ctx["tailor_account"] = {
                 "username": user["username"],
                 "initial": user["username"][0].upper(),
+                "is_admin": bool(user.get("is_admin")),
                 "bang_count": len(user["bangs"]),
             }
             return base_ctx
@@ -1258,6 +1307,7 @@ class SXNGPlugin(Plugin):
                 {
                     "logged_in": True,
                     "username": user["username"],
+                    "is_admin": bool(user.get("is_admin")),
                     "require_auth": REQUIRE_AUTH,
                     "allow_registration": ALLOW_REGISTRATION,
                     "min_password_len": MIN_PASSWORD_LEN,
@@ -1478,5 +1528,150 @@ class SXNGPlugin(Plugin):
             resp = flask.jsonify({"ok": True, "bangs": bangs})
             resp.headers["Cache-Control"] = "no-store"
             return resp
+
+        @app.route("/tailor/admin/users", methods=["GET", "POST"], endpoint="tailor_admin_users")
+        def tailor_admin_users():
+            user = get_active_user()
+            if not user:
+                return flask.jsonify({"error": "Sign in required"}), 401
+            if not user.get("is_admin"):
+                return flask.jsonify({"error": "Admin access required"}), 403
+
+            _ensure_db()
+            if flask.request.method == "GET":
+                with _connect() as conn:
+                    users_list = _list_admin_users(conn, user["id"])
+                resp = flask.jsonify({"users": users_list})
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+
+            if not _require_csrf():
+                return flask.jsonify({"error": "Missing security header"}), 403
+
+            data = flask.request.get_json(silent=True) or {}
+            action = str(data.get("action") or "").strip().lower()
+            now = int(time.time())
+
+            if action == "create":
+                username = str(data.get("username") or "").strip()
+                password = str(data.get("password") or "")
+                make_admin = 1 if bool(data.get("is_admin", False)) else 0
+                if not USERNAME_RE.match(username):
+                    return flask.jsonify({"error": "Username must be 2–32 letters, numbers, _, ., or -"}), 400
+                if len(password) < MIN_PASSWORD_LEN or len(password) > 128:
+                    return flask.jsonify({"error": f"Password must be at least {MIN_PASSWORD_LEN} characters"}), 400
+
+                domains_json = json.dumps(_default_domain_rules())
+                pw_hash = generate_password_hash(password, method="scrypt")
+                try:
+                    with _connect() as conn:
+                        conn.execute(
+                            """
+                            INSERT INTO users (username, password_hash, prefs_json, prefs_rev, domains_json, bangs_json, is_admin, created_at, updated_at)
+                            VALUES (?, ?, NULL, 1, ?, '{}', ?, ?, ?)
+                            """,
+                            (username, pw_hash, domains_json, make_admin, now, now),
+                        )
+                        users_list = _list_admin_users(conn, user["id"])
+                except sqlite3.IntegrityError:
+                    return flask.jsonify({"error": "That username is already taken"}), 409
+
+                resp = flask.jsonify({"ok": True, "users": users_list})
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+
+            raw_uid = data.get("user_id")
+            try:
+                target_id = int(raw_uid)
+            except (TypeError, ValueError):
+                return flask.jsonify({"error": "Invalid user ID"}), 400
+
+            if action == "reset_password":
+                new_pw = str(data.get("new_password") or "")
+                if len(new_pw) < MIN_PASSWORD_LEN or len(new_pw) > 128:
+                    return flask.jsonify({"error": f"Password must be at least {MIN_PASSWORD_LEN} characters"}), 400
+
+                cur_th = _token_hash(user["session_token"])
+                pw_hash = generate_password_hash(new_pw, method="scrypt")
+                with _connect() as conn:
+                    target = conn.execute(
+                        "SELECT id, username FROM users WHERE id = ?",
+                        (target_id,),
+                    ).fetchone()
+                    if not target:
+                        return flask.jsonify({"error": "User not found"}), 404
+                    conn.execute(
+                        "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                        (pw_hash, now, target_id),
+                    )
+                    if target_id == user["id"]:
+                        conn.execute(
+                            "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                            (target_id, cur_th),
+                        )
+                    else:
+                        conn.execute("DELETE FROM sessions WHERE user_id = ?", (target_id,))
+                    norm_target = str(target["username"]).strip().lower()[:64]
+                    conn.execute("DELETE FROM auth_failures WHERE username = ?", (norm_target,))
+                    users_list = _list_admin_users(conn, user["id"])
+
+                _invalidate_cached_tokens()
+                _cache_verified_token(cur_th, user["id"])
+                resp = flask.jsonify({"ok": True, "users": users_list})
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+
+            if action == "set_admin":
+                if target_id == user["id"]:
+                    return flask.jsonify({"error": "Cannot modify your own admin role"}), 400
+                grant = 1 if bool(data.get("is_admin", False)) else 0
+                with _connect() as conn:
+                    target = conn.execute(
+                        "SELECT id, username FROM users WHERE id = ?",
+                        (target_id,),
+                    ).fetchone()
+                    if not target:
+                        return flask.jsonify({"error": "User not found"}), 404
+                    if str(target["username"]).strip().lower() in ADMIN_USERNAMES and not grant:
+                        return flask.jsonify({"error": "Configured via SEARXNG_TAILOR_ADMINS"}), 400
+                    conn.execute(
+                        "UPDATE users SET is_admin = ?, updated_at = ? WHERE id = ?",
+                        (grant, now, target_id),
+                    )
+                    users_list = _list_admin_users(conn, user["id"])
+                resp = flask.jsonify({"ok": True, "users": users_list})
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+
+            if action == "delete":
+                if target_id == user["id"]:
+                    return flask.jsonify({"error": "Cannot delete your own active account"}), 400
+                cur_th = _token_hash(user["session_token"])
+                owner_key = f"user:{target_id}"
+                with _connect() as conn:
+                    target = conn.execute(
+                        "SELECT id, username FROM users WHERE id = ?",
+                        (target_id,),
+                    ).fetchone()
+                    if not target:
+                        return flask.jsonify({"error": "User not found"}), 404
+                    if str(target["username"]).strip().lower() in ADMIN_USERNAMES:
+                        return flask.jsonify({"error": "Cannot delete an instance-configured admin"}), 400
+                    conn.execute("DELETE FROM users WHERE id = ?", (target_id,))
+                    norm_target = str(target["username"]).strip().lower()[:64]
+                    conn.execute("DELETE FROM auth_failures WHERE username = ?", (norm_target,))
+                    with contextlib.suppress(sqlite3.OperationalError):
+                        conn.execute("DELETE FROM assistant_threads WHERE owner_key = ?", (owner_key,))
+                    with contextlib.suppress(sqlite3.OperationalError):
+                        conn.execute("DELETE FROM proofread_prefs WHERE owner_key = ?", (owner_key,))
+                    users_list = _list_admin_users(conn, user["id"])
+
+                _invalidate_cached_tokens()
+                _cache_verified_token(cur_th, user["id"])
+                resp = flask.jsonify({"ok": True, "users": users_list})
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+
+            return flask.jsonify({"error": "Unknown admin action"}), 400
 
         return True

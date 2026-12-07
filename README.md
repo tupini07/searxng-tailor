@@ -100,6 +100,7 @@ All settings have sensible defaults and can be overridden via container environm
 | `SEARXNG_TAILOR_ACCOUNTS_DB` | `/etc/searxng/accounts.db` | SQLite database path for synced accounts, preferences, domain rules, Assistant threads, and custom `!bangs`. |
 | `SEARXNG_TAILOR_REQUIRE_AUTH` | `false` | Set to `true` to enforce a default-deny `/login` gate across search, autocomplete, proxies, preferences, and AI. |
 | `SEARXNG_TAILOR_ALLOW_REGISTRATION` | `true` | Set to `false` after creating your accounts to lock down new sign-ups. |
+| `SEARXNG_TAILOR_ADMINS` | *(unset)* | Comma-separated usernames granted admin user-management controls inside **Account & Sync** (create users, reset passwords, delete users). |
 | `SEARXNG_TAILOR_MIN_PASSWORD_LEN` | `8` (`4` when `REQUIRE_AUTH=false`) | Minimum character length required for new or updated account passwords. |
 | `SEARXNG_TAILOR_SESSION_DAYS` | `365` | Rolling session lifetime (in days) for signed-in devices. |
 | `SEARXNG_TAILOR_AI_CONFIG` | `/etc/searxng/ai_config.json` | Instance-level Quick Answer AI config file (used when `tailor.accounts` is disabled). |

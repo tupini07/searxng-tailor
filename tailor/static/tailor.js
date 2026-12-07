@@ -431,21 +431,33 @@
       }
       if (data.logged_in) {
         state.account = data.username;
+        state.isAdmin = Boolean(data.is_admin);
+        state.minPasswordLen = Number(data.min_password_len) || 8;
         state.bangs = data.bangs || {};
         if (guestPane) guestPane.hidden = true;
         if (authedPane) authedPane.hidden = false;
         const av = document.getElementById("tailor-profile-avatar");
         const nm = document.getElementById("tailor-profile-name");
+        const admBadge = document.getElementById("tailor-admin-badge");
+        const admSec = document.getElementById("tailor-admin-section");
         if (av) av.textContent = (data.username[0] || "").toUpperCase();
         if (nm) nm.textContent = data.username;
+        if (admBadge) admBadge.hidden = !state.isAdmin;
+        if (admSec) admSec.hidden = !state.isAdmin;
         renderSearchStats(data.search_stats);
         renderBangsList();
         updateDomainSummary();
+        if (state.isAdmin) fetchAdminUsers();
       } else {
         state.account = null;
+        state.isAdmin = false;
         state.bangs = {};
         if (guestPane) guestPane.hidden = false;
         if (authedPane) authedPane.hidden = true;
+        const admBadge = document.getElementById("tailor-admin-badge");
+        const admSec = document.getElementById("tailor-admin-section");
+        if (admBadge) admBadge.hidden = true;
+        if (admSec) admSec.hidden = true;
         updateDomainSummary();
       }
     } catch (_) {}
@@ -697,6 +709,282 @@
       if (ok) {
         trigInp.value = "";
         tgtInp.value = "";
+      }
+    });
+  }
+
+  const adminMsgEl = document.getElementById("tailor-admin-msg");
+  const adminListEl = document.getElementById("tailor-admin-users-list");
+  const adminCountEl = document.getElementById("tailor-admin-count");
+  const adminCreateForm = document.getElementById("tailor-admin-create-form");
+  let adminMsgTimer = null;
+
+  const setAdminMsg = (msg, isOk = false) => {
+    if (!adminMsgEl) return;
+    if (adminMsgTimer) {
+      clearTimeout(adminMsgTimer);
+      adminMsgTimer = null;
+    }
+    if (!msg) {
+      adminMsgEl.hidden = true;
+      adminMsgEl.textContent = "";
+      adminMsgEl.classList.remove("is-ok");
+      return;
+    }
+    adminMsgEl.textContent = msg;
+    adminMsgEl.classList.toggle("is-ok", Boolean(isOk));
+    adminMsgEl.hidden = false;
+    if (isOk) {
+      adminMsgTimer = setTimeout(() => setAdminMsg(""), 3200);
+    }
+  };
+
+  const formatShortDate = (epochSec) => {
+    if (!epochSec) return "";
+    try {
+      return new Date(epochSec * 1000).toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+    } catch (_) {
+      return "";
+    }
+  };
+
+  const postAdminAction = async (payload) => {
+    setAdminMsg("");
+    const res = await fetch("/tailor/admin/users", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Tailor-Sync": "1",
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setAdminMsg(data.error || "Admin action failed", false);
+      return null;
+    }
+    if (Array.isArray(data.users)) {
+      renderAdminUsers(data.users);
+    }
+    return data;
+  };
+
+  const renderAdminUsers = (users) => {
+    if (!adminListEl) return;
+    adminListEl.innerHTML = "";
+    const items = Array.isArray(users) ? users : [];
+    if (adminCountEl) {
+      adminCountEl.textContent = items.length ? `(${items.length})` : "";
+    }
+    items.forEach((u) => {
+      const card = document.createElement("div");
+      card.className = "tailor-admin-user-card";
+      card.dataset.userId = String(u.id);
+
+      const top = document.createElement("div");
+      top.className = "tailor-admin-user-top";
+
+      const info = document.createElement("div");
+      info.className = "tailor-admin-user-info";
+
+      const av = document.createElement("span");
+      av.className = "tailor-avatar-badge";
+      av.textContent = ((u.username || "?")[0] || "?").toUpperCase();
+
+      const textWrap = document.createElement("div");
+      textWrap.className = "tailor-admin-user-text";
+
+      const titleRow = document.createElement("div");
+      titleRow.className = "tailor-admin-user-title";
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "tailor-admin-username";
+      nameSpan.textContent = u.username;
+      titleRow.appendChild(nameSpan);
+
+      if (u.is_self) {
+        const youTag = document.createElement("span");
+        youTag.className = "tailor-admin-pill";
+        youTag.textContent = "You";
+        titleRow.appendChild(youTag);
+      }
+      if (u.is_admin) {
+        const admTag = document.createElement("span");
+        admTag.className = "tailor-admin-pill is-accent";
+        admTag.textContent = "Admin";
+        titleRow.appendChild(admTag);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "tailor-admin-user-meta";
+      const sessLbl = u.active_sessions === 1 ? "1 session" : `${u.active_sessions || 0} sessions`;
+      const srchLbl = u.total_searches === 1 ? "1 search" : `${u.total_searches || 0} searches`;
+      const joined = formatShortDate(u.created_at);
+      meta.textContent = joined ? `Joined ${joined} · ${srchLbl} · ${sessLbl}` : `${srchLbl} · ${sessLbl}`;
+
+      textWrap.appendChild(titleRow);
+      textWrap.appendChild(meta);
+      info.appendChild(av);
+      info.appendChild(textWrap);
+
+      const actions = document.createElement("div");
+      actions.className = "tailor-admin-user-actions";
+
+      const resetBtn = document.createElement("button");
+      resetBtn.type = "button";
+      resetBtn.className = "tailor-ghost-btn tailor-admin-act-btn";
+      resetBtn.textContent = "Reset password";
+
+      const resetPane = document.createElement("form");
+      resetPane.className = "tailor-admin-inline-panel";
+      resetPane.hidden = true;
+      const pwInp = document.createElement("input");
+      pwInp.type = "password";
+      pwInp.className = "tailor-admin-inline-input";
+      pwInp.placeholder = `New password (${state.minPasswordLen || 8}+ chars)`;
+      pwInp.minLength = state.minPasswordLen || 8;
+      pwInp.autocomplete = "new-password";
+      pwInp.required = true;
+      const savePwBtn = document.createElement("button");
+      savePwBtn.type = "submit";
+      savePwBtn.className = "tailor-primary-btn tailor-admin-inline-save";
+      savePwBtn.textContent = "Save";
+      const cancelPwBtn = document.createElement("button");
+      cancelPwBtn.type = "button";
+      cancelPwBtn.className = "tailor-ghost-btn tailor-admin-act-btn";
+      cancelPwBtn.textContent = "Cancel";
+      resetPane.appendChild(pwInp);
+      resetPane.appendChild(savePwBtn);
+      resetPane.appendChild(cancelPwBtn);
+
+      let delPane = null;
+      resetBtn.addEventListener("click", () => {
+        const opening = resetPane.hidden;
+        if (delPane) delPane.hidden = true;
+        resetPane.hidden = !opening;
+        if (opening) pwInp.focus();
+      });
+      cancelPwBtn.addEventListener("click", () => {
+        resetPane.hidden = true;
+        pwInp.value = "";
+      });
+      resetPane.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        savePwBtn.disabled = true;
+        try {
+          const out = await postAdminAction({
+            action: "reset_password",
+            user_id: u.id,
+            new_password: pwInp.value,
+          });
+          if (out) {
+            setAdminMsg(`Updated password for ${u.username}.`, true);
+          }
+        } finally {
+          savePwBtn.disabled = false;
+        }
+      });
+
+      actions.appendChild(resetBtn);
+
+      if (!u.is_self && !u.env_admin) {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "tailor-ghost-btn tailor-admin-act-btn is-danger";
+        delBtn.textContent = "Delete";
+
+        delPane = document.createElement("div");
+        delPane.className = "tailor-admin-inline-panel is-confirm";
+        delPane.hidden = true;
+        const warnSpan = document.createElement("span");
+        warnSpan.className = "tailor-admin-confirm-text";
+        warnSpan.textContent = `Delete ${u.username} and their synced data?`;
+        const confirmDelBtn = document.createElement("button");
+        confirmDelBtn.type = "button";
+        confirmDelBtn.className = "tailor-danger-btn";
+        confirmDelBtn.textContent = "Delete user";
+        const cancelDelBtn = document.createElement("button");
+        cancelDelBtn.type = "button";
+        cancelDelBtn.className = "tailor-ghost-btn tailor-admin-act-btn";
+        cancelDelBtn.textContent = "Cancel";
+        delPane.appendChild(warnSpan);
+        delPane.appendChild(cancelDelBtn);
+        delPane.appendChild(confirmDelBtn);
+
+        delBtn.addEventListener("click", () => {
+          const opening = delPane.hidden;
+          resetPane.hidden = true;
+          delPane.hidden = !opening;
+        });
+        cancelDelBtn.addEventListener("click", () => {
+          delPane.hidden = true;
+        });
+        confirmDelBtn.addEventListener("click", async () => {
+          confirmDelBtn.disabled = true;
+          try {
+            const out = await postAdminAction({
+              action: "delete",
+              user_id: u.id,
+            });
+            if (out) {
+              setAdminMsg(`Deleted user ${u.username}.`, true);
+            }
+          } finally {
+            confirmDelBtn.disabled = false;
+          }
+        });
+
+        actions.appendChild(delBtn);
+      }
+
+      top.appendChild(info);
+      top.appendChild(actions);
+      card.appendChild(top);
+      card.appendChild(resetPane);
+      if (delPane) card.appendChild(delPane);
+      adminListEl.appendChild(card);
+    });
+  };
+
+  const fetchAdminUsers = async () => {
+    if (!adminListEl) return;
+    try {
+      const res = await fetch("/tailor/admin/users", {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      renderAdminUsers(data.users || []);
+    } catch (_) {}
+  };
+
+  if (adminCreateForm) {
+    adminCreateForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const uInp = document.getElementById("tailor-admin-new-user");
+      const pInp = document.getElementById("tailor-admin-new-pass");
+      const btn = document.getElementById("tailor-admin-create-btn");
+      const uname = (uInp ? uInp.value : "").trim();
+      const pw = pInp ? pInp.value : "";
+      if (btn) btn.disabled = true;
+      try {
+        const out = await postAdminAction({
+          action: "create",
+          username: uname,
+          password: pw,
+        });
+        if (out) {
+          adminCreateForm.reset();
+          setAdminMsg(`Created user ${uname}.`, true);
+        }
+      } catch (_) {
+        setAdminMsg("Network error — please try again", false);
+      } finally {
+        if (btn) btn.disabled = false;
       }
     });
   }
