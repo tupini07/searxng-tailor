@@ -326,11 +326,11 @@ _TWITCH_VOD_RE = re.compile(r"^/videos/(\d+)/?$")
 _DM_ID_RE = re.compile(r"^[A-Za-z0-9]+$")
 _IMG_DIM_RE = re.compile(r"(\d{2,5})\s*[x×X*]\s*(\d{2,5})")
 _WIKIMEDIA_THUMB_RE = re.compile(
-    r"^https?://upload\.wikimedia\.org/wikipedia/([^/]+)/thumb/([^/]+/[^/]+/[^/?#]+)/\d+px-[^/?#]+$",
+    r"^https?://(?:upload|thumb)\.wikimedia\.org/wikipedia/([^/]+)/thumb/([^/]+/[^/]+/[^/?#]+)/\d+px-[^/?#]+$",
     re.IGNORECASE,
 )
 _WIKIMEDIA_ORIG_RE = re.compile(
-    r"^https?://upload\.wikimedia\.org/wikipedia/([^/]+)/([^/]+/[^/]+/[^/?#]+)$",
+    r"^https?://(?:upload|thumb)\.wikimedia\.org/wikipedia/([^/]+)/([^/]+/[^/]+/[^/?#]+)$",
     re.IGNORECASE,
 )
 _SNIPPET_ABS_DATE_RE = re.compile(
