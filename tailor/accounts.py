@@ -1838,6 +1838,11 @@ class SXNGPlugin(Plugin):
                 with contextlib.suppress(ValueError):
                     tz_offset = int(raw_off)
             dom = user["domains"]
+            proxy_info: dict[str, t.Any] = {"enabled": False}
+            with contextlib.suppress(Exception):
+                from searx.plugins.tailor.proxy import get_proxy_status
+
+                proxy_info = get_proxy_status()
             resp = flask.jsonify(
                 {
                     "logged_in": True,
@@ -1855,6 +1860,7 @@ class SXNGPlugin(Plugin):
                         "blocked": len(dom["blocked"]),
                     },
                     "search_stats": get_user_search_stats(user["id"], tz_name=tz_name, tz_offset_min=tz_offset),
+                    "outbound_proxy": proxy_info,
                 }
             )
             resp.headers["Cache-Control"] = "no-store"

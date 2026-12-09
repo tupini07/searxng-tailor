@@ -956,6 +956,9 @@ class SXNGPlugin(Plugin):
     def init(self, app: "flask.Flask") -> bool:
         from searx import webapp, webutils
         from searx.extended_types import sxng_request
+        from searx.plugins.tailor.proxy import get_proxy_status, install_outbound_proxy, probe_proxy
+
+        install_outbound_proxy()
 
         palettes = _discover_palettes()
         if not palettes:
@@ -1435,6 +1438,27 @@ class SXNGPlugin(Plugin):
                     save_user_preferences(user["id"], sxng_request.preferences, resp)
                 return resp
 
+            @app.route("/tailor/proxy-status", methods=["GET"], endpoint="tailor_proxy_status_get")
+            def tailor_proxy_status_get():
+                resp = flask.jsonify(get_proxy_status())
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+
+            @app.route("/tailor/proxy-status/check", methods=["POST"], endpoint="tailor_proxy_status_check")
+            def tailor_proxy_status_check():
+                if flask.request.headers.get("X-Tailor-Sync") != "1":
+                    return flask.jsonify({"error": "Missing sync header"}), 400
+                try:
+                    from searx.plugins.tailor.accounts import _require_csrf
+                except Exception:
+                    _require_csrf = None
+                if _require_csrf is not None and not _require_csrf():
+                    return flask.jsonify({"error": "Cross-origin request blocked"}), 403
+                probe_proxy(force=True, timeout=1.5)
+                resp = flask.jsonify(get_proxy_status())
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+
             @app.context_processor
             def _tailor_theme_ctx():
                 req = flask.request
@@ -1474,6 +1498,7 @@ class SXNGPlugin(Plugin):
                     "tailor_has_proofread": "tailor_proofread_page" in app.view_functions,
                     "tailor_ai_enabled": ai_active,
                     "tailor_ai_ready": ai_ready,
+                    "tailor_proxy_status": get_proxy_status(),
                     "tailor_pwa_style": cur_style,
                     "tailor_pwa_bg_dark": pal["black"] if cur_style == "black" else pal["dark"],
                     "tailor_pwa_bg_light": pal["light"],

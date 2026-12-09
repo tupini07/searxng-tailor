@@ -7120,7 +7120,120 @@ body.preferences_endpoint table.table_engines.is-readonly th.name label {
   cursor: default !important;
 }
 
+/* Outbound Proxy Fallback Banner & Account Routing Status */
+.tailor-proxy-banner[hidden],
+.tailor-proxy-card[hidden],
+.tailor-proxy-retry-btn[hidden] {
+  display: none !important;
+}
 
+.tailor-proxy-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 11px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: var(--tailor-fg);
+  background: rgba(245, 158, 11, 0.11);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  box-sizing: border-box;
+  max-width: calc(100% - 28px);
+}
 
+.tailor-proxy-banner.is-index {
+  margin: 14px auto 0 auto;
+}
 
+.tailor-proxy-banner.is-search {
+  display: flex;
+  width: fit-content;
+  margin: 4px 24px 2px var(--tailor-spine);
+}
 
+@media (max-width: 760px) {
+  .tailor-proxy-banner.is-search {
+    margin: 4px 14px 2px 14px;
+  }
+}
+
+.tailor-proxy-banner.is-recovered {
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.36);
+}
+
+.tailor-proxy-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22);
+}
+
+.tailor-proxy-banner.is-recovered .tailor-proxy-dot,
+.tailor-proxy-card:not(.is-degraded) .tailor-proxy-dot {
+  background: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.2);
+}
+
+.tailor-proxy-banner-text,
+.tailor-proxy-card-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tailor-proxy-banner-text strong,
+.tailor-proxy-card-text strong {
+  font-weight: 650;
+}
+
+.tailor-proxy-retry-btn {
+  margin-left: 2px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--tailor-subtle-border);
+  background: var(--tailor-bg-elev);
+  color: var(--tailor-fg);
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.14s, background-color 0.14s;
+}
+
+.tailor-proxy-retry-btn:hover:not(:disabled) {
+  border-color: var(--tailor-accent);
+}
+
+.tailor-proxy-retry-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.tailor-proxy-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px 0;
+  padding: 7px 10px 7px 12px;
+  border-radius: 10px;
+  background: var(--tailor-bg);
+  border: 1px solid var(--tailor-subtle-border);
+  font-size: 0.78rem;
+  color: var(--tailor-snippet);
+}
+
+.tailor-proxy-card.is-degraded {
+  color: var(--tailor-fg);
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.34);
+}
+
+.tailor-proxy-card-text {
+  flex: 1 1 auto;
+}

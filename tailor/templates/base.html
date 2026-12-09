@@ -245,6 +245,19 @@
           </div>
         </div>
 
+        {% set _ps = tailor_proxy_status | default({}) %}
+        <div id="tailor-proxy-card" class="tailor-proxy-card{% if not _ps.get('healthy', true) %} is-degraded{% endif %}"{% if not _ps.get('enabled') %} hidden{% endif %}>
+          <span class="tailor-proxy-dot" aria-hidden="true"></span>
+          <span id="tailor-proxy-card-text" class="tailor-proxy-card-text">
+            {%- if _ps.get('healthy', true) -%}
+              Routing via <strong>{{ _ps.get('label', 'outbound proxy') }}</strong>{% if _ps.get('latency_ms') is not none %} · {{ _ps.get('latency_ms')|round|int }} ms{% endif %}
+            {%- else -%}
+              <strong>{{ _ps.get('label', 'outbound proxy') }}</strong> unreachable — using local fallback
+            {%- endif -%}
+          </span>
+          <button type="button" id="tailor-proxy-check-btn" class="tailor-proxy-retry-btn" data-recheck-proxy="1">{% if _ps.get('healthy', true) %}Check{% else %}Retry{% endif %}</button>
+        </div>
+
         <div id="tailor-pw-panel" class="tailor-pw-panel" hidden>
           <div id="tailor-pw-msg" class="tailor-pw-msg" hidden></div>
           <form id="tailor-pw-form" class="tailor-pw-form">

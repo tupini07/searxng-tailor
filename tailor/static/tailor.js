@@ -458,6 +458,121 @@
     };
   };
 
+  let proxyHideTimer = null;
+  const setProxyLabelText = (target, prefix, label, suffix) => {
+    if (!target) return;
+    target.replaceChildren();
+    if (prefix) target.appendChild(document.createTextNode(prefix));
+    const strong = document.createElement("strong");
+    strong.textContent = label;
+    target.appendChild(strong);
+    if (suffix) target.appendChild(document.createTextNode(suffix));
+  };
+
+  const renderProxyStatus = (info, flashRecovered = false) => {
+    if (!info || typeof info !== "object") return;
+    const enabled = Boolean(info.enabled);
+    const healthy = Boolean(info.healthy);
+    const label = String(info.label || "outbound proxy");
+    const lat = typeof info.latency_ms === "number" && Number.isFinite(info.latency_ms)
+      ? ` · ${Math.round(info.latency_ms)} ms`
+      : "";
+    const reason = info.error ? ` (${info.error})` : "";
+
+    const card = document.getElementById("tailor-proxy-card");
+    const cardText = document.getElementById("tailor-proxy-card-text");
+    const cardBtn = document.getElementById("tailor-proxy-check-btn");
+    if (card) {
+      card.hidden = !enabled;
+      card.classList.toggle("is-degraded", enabled && !healthy);
+      if (enabled && cardText) {
+        if (healthy) {
+          setProxyLabelText(cardText, "Routing via ", label, lat);
+        } else {
+          setProxyLabelText(cardText, "", label, ` unreachable${reason} — using local fallback`);
+        }
+      }
+      if (cardBtn) {
+        cardBtn.textContent = healthy ? "Check" : "Retry";
+      }
+    }
+
+    if (proxyHideTimer) {
+      clearTimeout(proxyHideTimer);
+      proxyHideTimer = null;
+    }
+
+    document.querySelectorAll("[data-proxy-banner]").forEach((banner) => {
+      const textEl = banner.querySelector("[data-proxy-banner-text]");
+      const btnEl = banner.querySelector("[data-recheck-proxy]");
+      if (!enabled) {
+        banner.hidden = true;
+        banner.classList.remove("is-recovered");
+        return;
+      }
+      if (healthy) {
+        if (flashRecovered && !banner.hidden) {
+          banner.classList.add("is-recovered");
+          setProxyLabelText(textEl, "", label, ` reconnected${lat} — proxied routing restored`);
+          if (btnEl) btnEl.hidden = true;
+          proxyHideTimer = setTimeout(() => {
+            document.querySelectorAll("[data-proxy-banner]").forEach((b) => {
+              b.hidden = true;
+              b.classList.remove("is-recovered");
+              const bBtn = b.querySelector("[data-recheck-proxy]");
+              if (bBtn) bBtn.hidden = false;
+            });
+          }, 2200);
+        } else {
+          banner.hidden = true;
+          banner.classList.remove("is-recovered");
+          if (btnEl) btnEl.hidden = false;
+        }
+      } else {
+        banner.classList.remove("is-recovered");
+        banner.hidden = false;
+        setProxyLabelText(textEl, "", label, ` unreachable${reason} — using local fallback`);
+        if (btnEl) {
+          btnEl.hidden = false;
+          btnEl.textContent = "Retry";
+        }
+      }
+    });
+  };
+
+  const recheckOutboundProxy = async () => {
+    const btns = Array.from(document.querySelectorAll("[data-recheck-proxy]"));
+    const hadVisibleBanner = Array.from(document.querySelectorAll("[data-proxy-banner]")).some((b) => !b.hidden);
+    btns.forEach((b) => {
+      b.disabled = true;
+      b.textContent = "Checking…";
+    });
+    try {
+      const res = await fetch("/tailor/proxy-status/check", {
+        method: "POST",
+        headers: { "X-Tailor-Sync": "1", Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      renderProxyStatus(data, hadVisibleBanner && Boolean(data.healthy));
+    } catch (_) {
+    } finally {
+      btns.forEach((b) => {
+        b.disabled = false;
+      });
+      const card = document.getElementById("tailor-proxy-card");
+      const isDeg = card ? card.classList.contains("is-degraded") : hadVisibleBanner;
+      btns.forEach((b) => {
+        if (b.id === "tailor-proxy-check-btn") {
+          b.textContent = isDeg ? "Retry" : "Check";
+        } else if (!b.hidden) {
+          b.textContent = "Retry";
+        }
+      });
+    }
+  };
+
   const fetchAccount = async () => {
     try {
       let tz = "";
@@ -496,6 +611,9 @@
           prefMeta.textContent = state.isAdmin
             ? "Personal settings & shared engines"
             : "Theme, language & layout auto-save";
+        }
+        if (data.outbound_proxy) {
+          renderProxyStatus(data.outbound_proxy, false);
         }
         renderSearchStats(data.search_stats);
         renderBangsList();
@@ -737,6 +855,12 @@
     if (presetBtn) {
       e.preventDefault();
       saveBang(presetBtn.getAttribute("data-preset-trig"), presetBtn.getAttribute("data-preset-url"), "set");
+      return;
+    }
+    const proxyBtn = e.target.closest("[data-recheck-proxy]");
+    if (proxyBtn) {
+      e.preventDefault();
+      recheckOutboundProxy();
     }
   });
 

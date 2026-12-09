@@ -6,5 +6,13 @@
     <span class="tailor-wordmark">searx<span class="tailor-dot">.</span></span>
   </div>
   {% include '__TAILOR_THEME__/simple_search.html' %}
+  {% set _ps = tailor_proxy_status | default({}) %}
+  {% if _ps.get('enabled') and (not (tailor_require_auth | default(false)) or tailor_account) %}
+  <div class="tailor-proxy-banner is-index" data-proxy-banner="1" data-proxy-label="{{ _ps.get('label', 'outbound proxy') }}"{% if _ps.get('healthy', true) %} hidden{% endif %} role="status" aria-live="polite">
+    <span class="tailor-proxy-dot" aria-hidden="true"></span>
+    <span class="tailor-proxy-banner-text" data-proxy-banner-text><strong>{{ _ps.get('label', 'outbound proxy') }}</strong> unreachable — using local fallback</span>
+    <button type="button" class="tailor-proxy-retry-btn" data-recheck-proxy="1">Retry</button>
+  </div>
+  {% endif %}
 </div>
 {% endblock %}

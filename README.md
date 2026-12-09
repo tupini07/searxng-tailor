@@ -109,6 +109,8 @@ All settings have sensible defaults and can be overridden via container environm
 | `SEARXNG_TAILOR_AI_API_KEY` | *(unset)* | Optional default API key for Quick Answer. |
 | `SEARXNG_TAILOR_AI_MODEL` | *(unset)* | Optional default model ID (e.g. `gpt-4o-mini`). |
 | `SEARXNG_TAILOR_AI_ALLOW_PRIVATE_URLS` | `false` | Allow browser-scoped (unsigned-in) AI configurations to connect to private/LAN or non-HTTPS URLs. |
+| `SEARXNG_TAILOR_OUTBOUND_PROXY` | *(unset)* | Optional outbound proxy URL (`socks5h://`, `socks5://`, `http://`, or `https://`) for search requests, with background health probing, direct media-proxy bypass, and automatic local fallback + UI warning banner when unreachable. |
+| `SEARXNG_TAILOR_OUTBOUND_PROXY_LABEL` | `outbound proxy` | Friendly display label shown in the **Account & Sync** routing card and fallback banner when `SEARXNG_TAILOR_OUTBOUND_PROXY` is set. |
 | `SEARXNG_TAILOR_CACHE_DIR` | `/tmp/searxng-tailor-<uid>` | Directory where synthesized theme templates are cached at startup. |
 
 ## Adding Custom Color Palettes
