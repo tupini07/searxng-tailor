@@ -6,6 +6,7 @@ Tailor's templates onto the running SearXNG instance's built-in ``simple``
 templates, and serves Tailor's CSS palettes and client script directly.
 """
 
+from collections import OrderedDict
 import datetime
 import fcntl
 import functools
@@ -16,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import threading
 import typing as t
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -680,6 +682,28 @@ def _get_result_field(r: t.Any, key: str, default: t.Any = None) -> t.Any:
         return default
 
 
+_STASHED_VIDEO_THUMBS: "OrderedDict[str, str]" = OrderedDict()
+_STASHED_VIDEO_THUMBS_LOCK = threading.Lock()
+_NON_MAIN_LEGACY_KEYS = ("suggestion", "answer", "correction", "infobox", "engine_data")
+
+
+def _stash_video_thumb(key: str, thumb: str) -> None:
+    if not key or not thumb:
+        return
+    with _STASHED_VIDEO_THUMBS_LOCK:
+        _STASHED_VIDEO_THUMBS[key] = thumb
+        _STASHED_VIDEO_THUMBS.move_to_end(key)
+        while len(_STASHED_VIDEO_THUMBS) > 256:
+            _STASHED_VIDEO_THUMBS.popitem(last=False)
+
+
+def _get_stashed_video_thumb(key: str) -> str:
+    if not key:
+        return ""
+    with _STASHED_VIDEO_THUMBS_LOCK:
+        return _STASHED_VIDEO_THUMBS.get(key, "")
+
+
 def _enrich_video_result(r: t.Any, info: dict[str, str] | None = None) -> None:
     url = str(_get_result_field(r, "url", "") or "")
     vinfo = info if info is not None else _extract_watchable_video_info(url)
@@ -689,6 +713,10 @@ def _enrich_video_result(r: t.Any, info: dict[str, str] | None = None) -> None:
         cur_thumb = str(_get_result_field(r, "thumbnail", "") or "")
         if vinfo["thumbnail"] and (not cur_thumb or (vinfo["upgrade_thumb"] and "ytimg.com" not in cur_thumb)):
             _set_result_field(r, "thumbnail", vinfo["thumbnail"])
+        elif not cur_thumb and vinfo["key"]:
+            stashed = _get_stashed_video_thumb(vinfo["key"])
+            if stashed:
+                _set_result_field(r, "thumbnail", stashed)
 
     if not _get_result_field(r, "publishedDate", None):
         inferred = _extract_leading_snippet_date(_get_result_field(r, "content", ""))
@@ -884,12 +912,46 @@ class SXNGPlugin(Plugin):
 
     def __init__(self, plg_cfg: "PluginCfg") -> None:
         super().__init__(plg_cfg)
+        self._theme_set: frozenset[str] = frozenset()
         self.info = PluginInfo(
             id=self.id,
             name=gettext("Tailor themes"),
             description=gettext("Clean, responsive desktop & mobile themes (Tailor & Catppuccin)"),
             preference_section=None,
         )
+
+    def on_result(self, request: t.Any, search: t.Any, result: t.Any) -> bool:
+        if not self._theme_set:
+            return True
+        prefs = getattr(request, "preferences", None)
+        if prefs is None:
+            return True
+        try:
+            theme = str(prefs.get_value("theme") or "")
+        except Exception:
+            return True
+        if theme not in self._theme_set:
+            return True
+
+        if isinstance(result, dict) and any(k in result for k in _NON_MAIN_LEGACY_KEYS):
+            return True
+
+        tpl = str(_get_result_field(result, "template", "default.html") or "default.html")
+        if tpl != "default.html":
+            return True
+
+        cur_thumb = str(_get_result_field(result, "thumbnail", "") or "")
+        cur_img = str(_get_result_field(result, "img_src", "") or "")
+        if cur_thumb or cur_img:
+            url = str(_get_result_field(result, "url", "") or "")
+            vinfo = _extract_watchable_video_info(url)
+            if vinfo is not None and not vinfo["thumbnail"]:
+                _stash_video_thumb(vinfo["key"], cur_thumb or cur_img)
+            if cur_thumb:
+                _set_result_field(result, "thumbnail", "")
+            if cur_img:
+                _set_result_field(result, "img_src", "")
+        return True
 
     def init(self, app: "flask.Flask") -> bool:
         from searx import webapp, webutils
@@ -901,6 +963,7 @@ class SXNGPlugin(Plugin):
             return False
 
         theme_names = tuple(palettes.keys())
+        self._theme_set = frozenset(theme_names)
         upstream_simple = Path(webapp.templates_path) / "simple"
         if not upstream_simple.is_dir():
             self.log.error("Upstream simple templates not found at %s", upstream_simple)
