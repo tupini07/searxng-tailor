@@ -29,9 +29,14 @@ WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
+ENV HOME=/home/worker \
+    XDG_CACHE_HOME=/home/worker/.cache
+
+RUN python3 -m camoufox fetch \
+    && chown -R worker:worker /home/worker \
+    && chmod -R a+rX /usr/local/lib/python3.12/site-packages/fpgen
+
 USER worker
-ENV HOME=/home/worker
-RUN python3 -m camoufox fetch
 
 COPY --chown=worker:worker server.py /app/server.py
 
