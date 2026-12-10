@@ -330,11 +330,12 @@ def _run_searxng_search(
     for res in ordered:
         raw_url = str(getattr(res, "url", "") or "").strip()
         title = str(getattr(res, "title", "") or "").strip()
-        if not raw_url.startswith(("http://", "https://")) or not title or raw_url in seen_urls:
+        is_goto = raw_url.startswith("/tailor/goto?")
+        if (not raw_url.startswith(("http://", "https://")) and not is_goto) or not title or raw_url in seen_urls:
             continue
         parsed = getattr(res, "parsed_url", None) or urlparse(raw_url)
         host = tailor_domains._norm_host(parsed.netloc)
-        if tailor_domains._matches(host, blocked_set):
+        if not host or tailor_domains._matches(host, blocked_set):
             continue
         seen_urls.add(raw_url)
 
@@ -352,7 +353,8 @@ def _run_searxng_search(
 
         entry = {
             "title": title[:220],
-            "url": raw_url[:1000],
+            "url": raw_url[:2048],
+            "display_url": (parsed.geturl() if is_goto and parsed.netloc else raw_url)[:500],
             "domain": host[:120],
             "snippet": snippet,
             "published": pub,
@@ -635,7 +637,8 @@ def _format_tool_results_for_llm(
     for item in step_results:
         idx = item.get("cite_index", "")
         prefix = f"[{idx}] " if idx else ""
-        line = f"{prefix}{item['title']}\nURL: {item['url']}"
+        shown_url = item.get("display_url") or item["url"]
+        line = f"{prefix}{item['title']}\nURL: {shown_url}"
         if item.get("published"):
             line += f"\nPublished: {item['published']}"
         if item.get("snippet"):

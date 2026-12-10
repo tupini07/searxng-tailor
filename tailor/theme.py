@@ -953,6 +953,17 @@ class SXNGPlugin(Plugin):
                 _set_result_field(result, "img_src", "")
         return True
 
+    def pre_search(self, request: "SXNG_Request", search: "SearchWithPlugins") -> bool:
+        from searx.plugins.tailor.browser_search import on_pre_search
+
+        return on_pre_search(request, search)
+
+    def post_search(self, request: "SXNG_Request", search: "SearchWithPlugins") -> None:
+        from searx.plugins.tailor.browser_search import on_post_search
+
+        on_post_search(request, search)
+        return None
+
     def init(self, app: "flask.Flask") -> bool:
         from searx import webapp, webutils
         from searx.extended_types import sxng_request
@@ -1437,6 +1448,12 @@ class SXNGPlugin(Plugin):
                 if user is not None and save_user_preferences is not None:
                     save_user_preferences(user["id"], sxng_request.preferences, resp)
                 return resp
+
+            @app.route("/tailor/goto", methods=["GET"], endpoint="tailor_goto")
+            def tailor_goto():
+                from searx.plugins.tailor.browser_search import handle_goto_request
+
+                return handle_goto_request()
 
             @app.route("/tailor/proxy-status", methods=["GET"], endpoint="tailor_proxy_status_get")
             def tailor_proxy_status_get():

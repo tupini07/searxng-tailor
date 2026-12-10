@@ -246,16 +246,31 @@
         </div>
 
         {% set _ps = tailor_proxy_status | default({}) %}
-        <div id="tailor-proxy-card" class="tailor-proxy-card{% if not _ps.get('healthy', true) %} is-degraded{% endif %}"{% if not _ps.get('enabled') %} hidden{% endif %}>
+        {% set _bs = _ps.get('browser_search') or {} %}
+        {% set _card_show = _ps.get('enabled') or _bs.get('enabled') %}
+        {% set _card_deg = (_bs.get('enabled') and not _bs.get('healthy', true)) or (_ps.get('enabled') and not _ps.get('healthy', true)) %}
+        <div id="tailor-proxy-card" class="tailor-proxy-card{% if _card_deg %} is-degraded{% endif %}"{% if not _card_show %} hidden{% endif %}>
           <span class="tailor-proxy-dot" aria-hidden="true"></span>
           <span id="tailor-proxy-card-text" class="tailor-proxy-card-text">
-            {%- if _ps.get('healthy', true) -%}
+            {%- if _bs.get('enabled') -%}
+              {%- if not _bs.get('healthy', true) -%}
+                <strong>Browser search</strong> degraded — using fallback engines
+              {%- elif _ps.get('enabled') and not _ps.get('healthy', true) -%}
+                <strong>{{ _ps.get('label', 'outbound proxy') }}</strong> standby unreachable — direct browser search active
+              {%- elif _bs.get('route') in ('proxy', 'mixed') and _ps.get('enabled') -%}
+                Browser search via <strong>{{ _ps.get('label', 'outbound proxy') }}</strong>{% if _ps.get('latency_ms') is not none %} · {{ _ps.get('latency_ms')|round|int }} ms{% endif %}
+              {%- elif _ps.get('enabled') -%}
+                Browser search active (direct) · <strong>{{ _ps.get('label', 'outbound proxy') }}</strong> standby{% if _ps.get('latency_ms') is not none %} · {{ _ps.get('latency_ms')|round|int }} ms{% endif %}
+              {%- else -%}
+                <strong>Browser search</strong> active ({{ _bs.get('route', 'direct') }})
+              {%- endif -%}
+            {%- elif _ps.get('healthy', true) -%}
               Routing via <strong>{{ _ps.get('label', 'outbound proxy') }}</strong>{% if _ps.get('latency_ms') is not none %} · {{ _ps.get('latency_ms')|round|int }} ms{% endif %}
             {%- else -%}
               <strong>{{ _ps.get('label', 'outbound proxy') }}</strong> unreachable — using local fallback
             {%- endif -%}
           </span>
-          <button type="button" id="tailor-proxy-check-btn" class="tailor-proxy-retry-btn" data-recheck-proxy="1">{% if _ps.get('healthy', true) %}Check{% else %}Retry{% endif %}</button>
+          <button type="button" id="tailor-proxy-check-btn" class="tailor-proxy-retry-btn" data-recheck-proxy="1">{% if not _card_deg %}Check{% else %}Retry{% endif %}</button>
         </div>
 
         <div id="tailor-pw-panel" class="tailor-pw-panel" hidden>

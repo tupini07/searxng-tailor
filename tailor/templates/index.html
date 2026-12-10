@@ -7,10 +7,12 @@
   </div>
   {% include '__TAILOR_THEME__/simple_search.html' %}
   {% set _ps = tailor_proxy_status | default({}) %}
-  {% if _ps.get('enabled') and (not (tailor_require_auth | default(false)) or tailor_account) %}
-  <div class="tailor-proxy-banner is-index" data-proxy-banner="1" data-proxy-label="{{ _ps.get('label', 'outbound proxy') }}"{% if _ps.get('healthy', true) %} hidden{% endif %} role="status" aria-live="polite">
+  {% set _bs = _ps.get('browser_search') or {} %}
+  {% set _banner_deg = (_bs.get('enabled') and not _bs.get('healthy', true)) or (_ps.get('enabled') and not _ps.get('healthy', true)) %}
+  {% if (_ps.get('enabled') or _bs.get('enabled')) and (not (tailor_require_auth | default(false)) or tailor_account) %}
+  <div class="tailor-proxy-banner is-index" data-proxy-banner="1" data-proxy-label="{{ _ps.get('label', 'outbound proxy') }}"{% if not _banner_deg %} hidden{% endif %} role="status" aria-live="polite">
     <span class="tailor-proxy-dot" aria-hidden="true"></span>
-    <span class="tailor-proxy-banner-text" data-proxy-banner-text><strong>{{ _ps.get('label', 'outbound proxy') }}</strong> unreachable — using local fallback</span>
+    <span class="tailor-proxy-banner-text" data-proxy-banner-text>{% if _bs.get('enabled') and not _bs.get('healthy', true) %}<strong>Browser search</strong> degraded — using fallback engines{% elif _bs.get('enabled') %}<strong>{{ _ps.get('label', 'outbound proxy') }}</strong> standby unreachable — direct browser search active{% else %}<strong>{{ _ps.get('label', 'outbound proxy') }}</strong> unreachable — using local fallback{% endif %}</span>
     <button type="button" class="tailor-proxy-retry-btn" data-recheck-proxy="1">Retry</button>
   </div>
   {% endif %}

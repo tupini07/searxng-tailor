@@ -1,0 +1,1271 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Resident Camoufox browser worker for Google and Brave web search + on-click URL uncloaking."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+import contextlib
+import errno
+import hmac
+import html
+import logging
+import os
+import re
+import socket
+import time
+import typing as t
+from urllib.parse import parse_qs, quote_plus, urlencode, urljoin, urlparse
+
+from aiohttp import web
+
+logging.basicConfig(
+    level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+log = logging.getLogger("tailor.browser_worker")
+
+HOST = os.environ.get("BROWSER_WORKER_HOST", "127.0.0.1").strip() or "127.0.0.1"
+PORT = int(os.environ.get("BROWSER_WORKER_PORT", "8091"))
+WORKER_SECRET = os.environ.get("BROWSER_WORKER_SECRET", "").strip()
+OUTBOUND_PROXY = os.environ.get("OUTBOUND_PROXY", "").strip()
+
+DIRECT_COOLDOWN_SECONDS = max(15.0, float(os.environ.get("DIRECT_COOLDOWN_SECONDS", "180")))
+PROXY_IDLE_CLOSE_SECONDS = max(60.0, float(os.environ.get("PROXY_IDLE_CLOSE_SECONDS", "300")))
+CONTEXT_MAX_SEARCHES = max(10, int(os.environ.get("CONTEXT_MAX_SEARCHES", "50")))
+BROWSER_MAX_RSS_MB = max(512, int(os.environ.get("BROWSER_MAX_RSS_MB", "950")))
+PAGE_TIMEOUT_MS = max(3000, int(os.environ.get("PAGE_TIMEOUT_MS", "9000")))
+MAX_CONCURRENT_PAGES = max(2, int(os.environ.get("MAX_CONCURRENT_PAGES", "4")))
+RESOLVE_CACHE_SIZE = max(256, int(os.environ.get("RESOLVE_CACHE_SIZE", "4096")))
+
+BLOCK_RESOURCE_TYPES = frozenset({"image", "media", "font", "beacon", "websocket"})
+BLOCK_URL_SUBSTRINGS = (
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "play.google.com/log",
+    "gstatic.com/og/",
+    "/api/metrics/",
+)
+
+GOOGLE_CONSENT_COOKIE = {
+    "name": "SOCS",
+    "value": "CAISHAgBEhJnd3NfMjAyNDA5MTAtMF9SQzIaAmVuIAEaBgiA_L23Bg",
+    "domain": ".google.com",
+    "path": "/",
+}
+
+KNOWN_SITE_HOSTS: dict[str, str] = {
+    "reddit": "www.reddit.com",
+    "youtube": "www.youtube.com",
+    "github": "github.com",
+    "gitlab": "gitlab.com",
+    "stack overflow": "stackoverflow.com",
+    "stackexchange": "stackexchange.com",
+    "wikipedia": "en.wikipedia.org",
+    "medium": "medium.com",
+    "quora": "www.quora.com",
+    "x": "x.com",
+    "twitter": "x.com",
+    "facebook": "www.facebook.com",
+    "instagram": "www.instagram.com",
+    "linkedin": "www.linkedin.com",
+    "tiktok": "www.tiktok.com",
+    "hacker news": "news.ycombinator.com",
+    "amazon": "www.amazon.com",
+    "imdb": "www.imdb.com",
+    "npm": "www.npmjs.com",
+    "pypi": "pypi.org",
+    "crates.io": "crates.io",
+}
+
+_DATE_PREFIX_RE = re.compile(
+    r"^(?P<date>(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},\s+\d{4}"
+    r"|\d{4}-\d{2}-\d{2}"
+    r"|\d+\s+(?:minute|hour|day|week|month|year)s?\s+ago)"
+    r"\s*(?:—|–|-|·)\s*",
+    re.IGNORECASE,
+)
+_BRAVE_TOKEN_RE = re.compile(r"/go/v1(?:/|#)([\w-]{40,})")
+_META_REFRESH_RE = re.compile(
+    r'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]+content=["\'][^"\']*url=([^"\'>\s]+)',
+    re.IGNORECASE,
+)
+_JS_LOCATION_RE = re.compile(
+    r'(?:window\.)?location(?:\.href|\.replace)?\s*(?:=|\()\s*["\'](https?://[^"\']+)["\']',
+    re.IGNORECASE,
+)
+_BRAVE_DEST_RE = re.compile(
+    r'class=["\'][^"\']*destination[^"\']*["\'][^>]*>([^<]+)<',
+    re.IGNORECASE,
+)
+_SLUG_CLEAN_RE = re.compile(r"[^a-z0-9]+")
+_DOMAIN_LIKE_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?::\d{2,5})?$", re.IGNORECASE)
+
+
+def _read_rss_mb() -> float:
+    """Return total RSS (in MiB) of this worker process and its child Firefox processes."""
+    total_kb = 0
+    my_pid = os.getpid()
+    try:
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            if pid != my_pid:
+                try:
+                    with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as sf:
+                        stat_txt = sf.read()
+                    after = stat_txt.rsplit(")", 1)[-1].split()
+                    ppid = int(after[1])
+                    if ppid != my_pid:
+                        # Check grandparent too for browser content subprocesses
+                        with open(f"/proc/{ppid}/stat", "r", encoding="utf-8", errors="replace") as pf:
+                            p_after = pf.read().rsplit(")", 1)[-1].split()
+                        if int(p_after[1]) != my_pid:
+                            continue
+                except OSError:
+                    continue
+            try:
+                with open(f"/proc/{pid}/status", "r", encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if line.startswith("VmRSS:"):
+                            parts = line.split()
+                            if len(parts) >= 2 and parts[1].isdigit():
+                                total_kb += int(parts[1])
+                            break
+            except OSError:
+                continue
+    except OSError:
+        return 0.0
+    return round(total_kb / 1024.0, 1)
+
+
+def _parse_proxy_endpoint(raw_url: str) -> tuple[bool, str, str, int, bool]:
+    if not raw_url:
+        return False, "", "", 0, False
+    parsed = urlparse(raw_url)
+    scheme = (parsed.scheme or "").lower()
+    defaults = {"socks5": 1080, "socks5h": 1080, "socks4": 1080, "http": 80, "https": 443}
+    if scheme not in defaults or not parsed.hostname:
+        return False, "", "", 0, False
+    try:
+        port = int(parsed.port or defaults[scheme])
+    except ValueError:
+        return False, "", "", 0, False
+    if not (1 <= port <= 65535):
+        return False, "", "", 0, False
+    return True, scheme, parsed.hostname, port, bool(parsed.username or parsed.password)
+
+
+_PROXY_CONFIGURED, _PROXY_SCHEME, _PROXY_HOST, _PROXY_PORT, _PROXY_AUTH = _parse_proxy_endpoint(OUTBOUND_PROXY)
+
+
+def _probe_proxy_sync(timeout: float = 1.2) -> bool:
+    if not _PROXY_CONFIGURED:
+        return False
+    try:
+        with socket.create_connection((_PROXY_HOST, _PROXY_PORT), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            if _PROXY_SCHEME in ("socks5", "socks5h"):
+                greeting = b"\x05\x02\x00\x02" if _PROXY_AUTH else b"\x05\x01\x00"
+                sock.sendall(greeting)
+                reply = sock.recv(2)
+                allowed = (0, 2) if _PROXY_AUTH else (0,)
+                if len(reply) != 2 or reply[0] != 5 or reply[1] not in allowed:
+                    return False
+        return True
+    except OSError as exc:
+        if exc.errno in (errno.ECONNREFUSED, errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ETIMEDOUT):
+            return False
+        return False
+    except Exception:
+        return False
+
+
+def _slugify_title(title: str, max_len: int = 48) -> str:
+    slug = _SLUG_CLEAN_RE.sub("-", (title or "").lower()).strip("-")
+    if len(slug) > max_len:
+        slug = slug[:max_len].rsplit("-", 1)[0] or slug[:max_len]
+    return slug or "result"
+
+
+def _is_google_cloaked(url: str) -> bool:
+    if not url:
+        return False
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if not (host == "google.com" or host.endswith(".google.com")):
+        return False
+    return parsed.path in ("/goto", "/url")
+
+
+def _unwrap_plain_google_redirect(url: str) -> str:
+    """If a Google /url link already carries a plaintext http(s) target in ?q= or ?url=, unwrap it directly."""
+    if not url:
+        return url
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if not (host == "google.com" or host.endswith(".google.com")):
+        return url
+    if parsed.path in ("/url", "/goto"):
+        qs = parse_qs(parsed.query)
+        for key in ("q", "url"):
+            vals = qs.get(key)
+            if vals and vals[0].startswith(("http://", "https://")):
+                cand = vals[0].strip()
+                cand_host = (urlparse(cand).hostname or "").lower()
+                if cand_host and not cand_host.endswith(".google.com") and cand_host != "google.com":
+                    return cand
+    return url
+
+
+def _is_brave_cloaked(url: str) -> bool:
+    if not url:
+        return False
+    if url.startswith("/go/v1"):
+        return True
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    return host.endswith("brave.com") and parsed.path.startswith("/go/v1")
+
+
+def _split_snippet_date(raw_snippet: str) -> tuple[str, str]:
+    txt = re.sub(r"\s+", " ", (raw_snippet or "")).strip()
+    if not txt:
+        return "", ""
+    m = _DATE_PREFIX_RE.match(txt)
+    if m:
+        pub = m.group("date").strip()
+        rest = txt[m.end() :].strip()
+        if rest:
+            return rest, pub
+    return txt, ""
+
+
+def _build_display_url(
+    *,
+    raw_url: str,
+    cloaked: bool,
+    cite: str,
+    site_name: str,
+    title: str,
+) -> str:
+    """Construct a clean https://host/path display URL for favicons, domain rules, and breadcrumbs."""
+    if not cloaked and raw_url.startswith(("http://", "https://")):
+        return raw_url
+
+    cleaned_cite = re.sub(r"\s+", " ", (cite or "")).strip()
+    cleaned_cite = re.sub(r"^(https?://)\s+", r"\1", cleaned_cite, flags=re.IGNORECASE)
+
+    scheme = "https"
+    host = ""
+    segs: list[str] = []
+    truncated = False
+
+    if cleaned_cite:
+        raw_parts = [p.strip() for p in re.split(r"\s*[›»]\s*", cleaned_cite) if p.strip()]
+        if raw_parts:
+            first = raw_parts[0]
+            if first.lower().startswith(("http://", "https://")):
+                p0 = urlparse(first)
+                scheme = p0.scheme.lower() or "https"
+                host = (p0.netloc or "").strip().lower()
+                if p0.path and p0.path.strip("/"):
+                    segs.extend([s for s in p0.path.strip("/").split("/") if s])
+            elif "/" in first and " " not in first:
+                p0 = urlparse("https://" + first)
+                host = (p0.netloc or "").strip().lower()
+                if p0.path and p0.path.strip("/"):
+                    segs.extend([s for s in p0.path.strip("/").split("/") if s])
+            elif _DOMAIN_LIKE_RE.match(first):
+                host = first.lower()
+
+            if host and _DOMAIN_LIKE_RE.match(host):
+                for part in raw_parts[1:]:
+                    if part.endswith(("...", "…")):
+                        truncated = True
+                        part = part.rstrip(".…").strip()
+                    part_clean = re.sub(r"\s+", "-", part.strip("/ "))
+                    if part_clean and part_clean not in ("...", "…"):
+                        segs.append(part_clean)
+            else:
+                host = ""
+                segs = []
+
+    if not host and site_name:
+        sn = re.sub(r"\s+", " ", site_name).strip()
+        # Handle labels like "Reddit · r/baduk" or "GitHub · torvalds/linux"
+        sn_parts = [p.strip() for p in re.split(r"\s*[·•|›]\s*", sn) if p.strip()]
+        if sn_parts:
+            head = sn_parts[0].lower()
+            if _DOMAIN_LIKE_RE.match(head):
+                host = head
+            elif head in KNOWN_SITE_HOSTS:
+                host = KNOWN_SITE_HOSTS[head]
+            for extra in sn_parts[1:]:
+                extra_clean = extra.strip("/ ")
+                if extra_clean and " " not in extra_clean:
+                    segs.extend([s for s in extra_clean.split("/") if s])
+
+    if not host:
+        # Check ": r/subreddit" in title as an extra hint
+        sub_m = re.search(r"\br/([A-Za-z0-9_]{2,32})\b", title or "")
+        if sub_m:
+            host = "www.reddit.com"
+            segs = ["r", sub_m.group(1)]
+
+    if not host:
+        host = "web.search.local"
+
+    # Append a readable title slug when the breadcrumb lacks a specific leaf path
+    # so distinct articles/threads on the same domain or subreddit never collide on hash.
+    needs_leaf_slug = truncated or len(segs) == 0 or (host.endswith("reddit.com") and len(segs) <= 2)
+    if needs_leaf_slug:
+        t_slug = _slugify_title(title)
+        if t_slug and (not segs or segs[-1].lower() != t_slug):
+            segs.append(t_slug)
+
+    quoted_path = "/".join(quote_plus(s).replace("+", "-") for s in segs if s)
+    return f"{scheme}://{host}/{quoted_path}" if quoted_path else f"{scheme}://{host}/"
+
+
+def _is_external_http_url(url: str) -> bool:
+    if not url or not url.startswith(("http://", "https://")):
+        return False
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False
+    if _is_google_cloaked(url) or _is_brave_cloaked(url):
+        return False
+    if host in ("consent.google.com", "cloak.invalid"):
+        return False
+    return True
+
+
+GOOGLE_EXTRACT_JS = r"""
+() => {
+  const out = [];
+  const seen = new Set();
+  const root = document.querySelector("#rso") || document.querySelector("#search") || document.body;
+  const anchors = Array.from(root.querySelectorAll("a[href]"));
+  for (const a of anchors) {
+    const h3 = a.querySelector("h3");
+    if (!h3) continue;
+    const title = (h3.innerText || "").replace(/\s+/g, " ").trim();
+    if (!title) continue;
+    if (a.closest('[data-initq], .related-question-pair, [jsname="yEVEwb"], g-scrolling-carousel')) {
+      continue;
+    }
+    const href = a.href || "";
+    if (!href || seen.has(href)) continue;
+    try {
+      const u = new URL(href, location.origin);
+      if ((u.hostname === "www.google.com" || u.hostname.endsWith(".google.com")) &&
+          (u.pathname === "/search" || u.pathname.startsWith("/preferences") || u.pathname.startsWith("/aclk"))) {
+        continue;
+      }
+    } catch (_) {
+      continue;
+    }
+    seen.add(href);
+
+    const card = a.closest("div.MjjYud, div.g, div.tF2Cxc, div[data-hveid], div.TzHB6b") || a.parentElement;
+    let cite = "";
+    let siteName = "";
+    let snippet = "";
+    if (card) {
+      const cites = Array.from(card.querySelectorAll("cite"))
+        .map((c) => (c.innerText || "").replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+      cite = cites.find((c) => c.includes(".") || c.includes("›") || c.startsWith("http")) || cites[0] || "";
+
+      const siteEl = card.querySelector("span.VuuXrf, div.byrV5b span, span.OSrXXb");
+      if (siteEl) {
+        siteName = (siteEl.innerText || "").replace(/\s+/g, " ").trim();
+      }
+      const dtld = card.getAttribute("data-dtld") || (card.querySelector("[data-dtld]")?.getAttribute("data-dtld") || "");
+      if (dtld && !cite.includes(".")) {
+        cite = dtld;
+      }
+
+      const snipNodes = card.querySelectorAll('div[data-sncf], div.VwiC3b, div.kb0PBd, span.aCOpRe, div[style*="-webkit-line-clamp"]');
+      for (const sn of snipNodes) {
+        if (sn.querySelector("h3")) continue;
+        const txt = (sn.innerText || "").replace(/\s+/g, " ").trim();
+        if (txt && txt !== title && txt.length > snippet.length) {
+          snippet = txt;
+        }
+      }
+    }
+    out.push({ title, raw_url: href, cite, site_name: siteName, snippet });
+    if (out.length >= 15) break;
+  }
+  const bodyText = (document.body?.innerText || "").slice(0, 2500);
+  const hasCaptcha = Boolean(
+    document.querySelector("#captcha-form, form[action*='sorry'], iframe[src*='recaptcha']") ||
+    location.pathname.startsWith("/sorry") ||
+    bodyText.includes("unusual traffic from your computer network")
+  );
+  const noResults = Boolean(
+    bodyText.includes("did not match any documents") ||
+    bodyText.includes("No results found for")
+  );
+  return { items: out, hasCaptcha, noResults, finalUrl: location.href };
+}
+"""
+
+BRAVE_EXTRACT_JS = r"""
+() => {
+  const out = [];
+  const seen = new Set();
+  const cards = Array.from(document.querySelectorAll('div.snippet[data-type="web"], [data-type="web"]'));
+  for (const card of cards) {
+    const a = card.querySelector("a.l1[href]") || card.querySelector("a[href]");
+    if (!a) continue;
+    const href = a.href || a.getAttribute("href") || "";
+    if (!href || seen.has(href)) continue;
+    seen.add(href);
+
+    const titleEl = card.querySelector(".search-snippet-title, a.l1 .title, .title");
+    const title = ((titleEl ? titleEl.innerText : a.innerText) || "").replace(/\s+/g, " ").trim();
+    if (!title) continue;
+
+    const citeEl = card.querySelector("cite.snippet-url, cite");
+    const cite = ((citeEl && citeEl.innerText) || "").replace(/\s+/g, " ").trim();
+
+    const siteEl = card.querySelector(".site-name-content .desktop-small-semibold, .sitename, .netloc");
+    const siteName = ((siteEl && siteEl.innerText) || "").replace(/\s+/g, " ").trim();
+
+    const descEl = card.querySelector(".generic-snippet .content, .snippet-description, .content");
+    const snippet = ((descEl && descEl.innerText) || "").replace(/\s+/g, " ").trim();
+
+    out.push({ title, raw_url: href, cite, site_name: siteName, snippet });
+    if (out.length >= 18) break;
+  }
+  const bodyText = (document.body?.innerText || "").slice(0, 2500);
+  const titleText = document.title || "";
+  const hasCaptcha = Boolean(
+    document.querySelector("#pow-captcha, form[action*='captcha']") ||
+    titleText.toLowerCase().includes("captcha") ||
+    bodyText.includes("Please confirm you're not a robot") ||
+    bodyText.includes("Too Many Requests")
+  );
+  const noResults = Boolean(
+    bodyText.includes("Not many great matches came back for your search") ||
+    bodyText.includes("No results found")
+  );
+  return { items: out, hasCaptcha, noResults, finalUrl: location.href };
+}
+"""
+
+
+class BrowserWorker:
+    """Manages a warm resident AsyncCamoufox instance, optional proxy fallback, and LRU resolve cache."""
+
+    def __init__(self) -> None:
+        self._direct_cm: t.Any = None
+        self._direct_browser: t.Any = None
+        self._direct_ctx: t.Any = None
+        self._direct_searches: int = 0
+
+        self._proxy_cm: t.Any = None
+        self._proxy_browser: t.Any = None
+        self._proxy_ctx: t.Any = None
+        self._proxy_ctx_shared_browser: bool = False
+        self._proxy_searches: int = 0
+        self._proxy_last_used: float = 0.0
+
+        self._init_lock = asyncio.Lock()
+        self._proxy_lock = asyncio.Lock()
+        self._page_sem = asyncio.Semaphore(MAX_CONCURRENT_PAGES)
+        self._active_ops = 0
+
+        self._direct_cooldown_until: dict[str, float] = {"google": 0.0, "brave": 0.0}
+        self._engine_last_route: dict[str, str] = {"google": "direct", "brave": "direct"}
+        self._engine_last_error: dict[str, str] = {"google": "", "brave": ""}
+        self._resolve_cache: OrderedDict[str, str] = OrderedDict()
+        self._stats = {
+            "searches_total": 0,
+            "direct_hits": 0,
+            "proxy_fallbacks": 0,
+            "resolves_total": 0,
+            "resolve_cache_hits": 0,
+            "context_recycles": 0,
+            "browser_recycles": 0,
+            "started_at": round(time.time(), 1),
+        }
+        self._housekeeping_task: asyncio.Task[None] | None = None
+
+    async def start(self) -> None:
+        await self._ensure_direct_context()
+        self._housekeeping_task = asyncio.create_task(self._housekeeping_loop())
+        log.info(
+            "Camoufox browser worker ready on %s:%s (proxy_configured=%s, rss_mb=%s)",
+            HOST,
+            PORT,
+            _PROXY_CONFIGURED,
+            _read_rss_mb(),
+        )
+
+    async def close(self) -> None:
+        if self._housekeeping_task is not None:
+            self._housekeeping_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._housekeeping_task
+        await self._close_proxy()
+        await self._close_direct()
+
+    async def _install_context_defaults(self, ctx: t.Any) -> None:
+        await ctx.add_cookies([GOOGLE_CONSENT_COOKIE])
+
+        async def _route_filter(route: t.Any) -> None:
+            req = route.request
+            if req.resource_type in BLOCK_RESOURCE_TYPES:
+                await route.abort()
+                return
+            u = req.url.lower()
+            if any(tok in u for tok in BLOCK_URL_SUBSTRINGS):
+                await route.abort()
+                return
+            await route.continue_()
+
+        await ctx.route("**/*", _route_filter)
+
+    async def _ensure_direct_context(self) -> t.Any:
+        async with self._init_lock:
+            if self._direct_browser is None:
+                from camoufox.async_api import AsyncCamoufox
+
+                cm = AsyncCamoufox(headless=True, i_know_what_im_doing=True)
+                self._direct_browser = await cm.__aenter__()
+                self._direct_cm = cm
+                self._direct_ctx = None
+                self._direct_searches = 0
+
+            if self._direct_ctx is None or self._direct_searches >= CONTEXT_MAX_SEARCHES:
+                saved_cookies: list[dict[str, t.Any]] = []
+                if self._direct_ctx is not None:
+                    with contextlib.suppress(Exception):
+                        saved_cookies = await self._direct_ctx.cookies()
+                    with contextlib.suppress(Exception):
+                        await self._direct_ctx.close()
+                    self._stats["context_recycles"] += 1
+                ctx = await self._direct_browser.new_context(
+                    locale="en-US",
+                    viewport={"width": 1366, "height": 768},
+                )
+                await self._install_context_defaults(ctx)
+                if saved_cookies:
+                    with contextlib.suppress(Exception):
+                        await ctx.add_cookies(saved_cookies[:32])
+                self._direct_ctx = ctx
+                self._direct_searches = 0
+
+            return self._direct_ctx
+
+    async def _ensure_proxy_context(self) -> t.Any | None:
+        if not _PROXY_CONFIGURED:
+            return None
+        reachable = await asyncio.to_thread(_probe_proxy_sync, 1.2)
+        if not reachable:
+            return None
+
+        async with self._proxy_lock:
+            self._proxy_last_used = time.monotonic()
+            if self._proxy_ctx is not None and self._proxy_searches < CONTEXT_MAX_SEARCHES:
+                return self._proxy_ctx
+
+            if self._proxy_ctx is not None:
+                with contextlib.suppress(Exception):
+                    await self._proxy_ctx.close()
+                self._proxy_ctx = None
+                self._proxy_searches = 0
+
+            # First try per-context proxy inside the resident browser (zero extra browser RAM)
+            await self._ensure_direct_context()
+            if self._direct_browser is not None and self._proxy_browser is None:
+                try:
+                    ctx = await self._direct_browser.new_context(
+                        locale="en-US",
+                        viewport={"width": 1366, "height": 768},
+                        proxy={"server": OUTBOUND_PROXY},
+                    )
+                    await self._install_context_defaults(ctx)
+                    self._proxy_ctx = ctx
+                    self._proxy_ctx_shared_browser = True
+                    self._proxy_searches = 0
+                    return ctx
+                except Exception as exc:
+                    log.info("Per-context proxy unavailable (%s); starting dedicated proxy browser.", exc)
+
+            if self._proxy_browser is None:
+                from camoufox.async_api import AsyncCamoufox
+
+                cm = AsyncCamoufox(
+                    headless=True,
+                    proxy={"server": OUTBOUND_PROXY},
+                    geoip=False,
+                    i_know_what_im_doing=True,
+                )
+                self._proxy_browser = await cm.__aenter__()
+                self._proxy_cm = cm
+
+            ctx = await self._proxy_browser.new_context(
+                locale="en-US",
+                viewport={"width": 1366, "height": 768},
+            )
+            await self._install_context_defaults(ctx)
+            self._proxy_ctx = ctx
+            self._proxy_ctx_shared_browser = False
+            self._proxy_searches = 0
+            return ctx
+
+    async def _close_direct(self) -> None:
+        async with self._init_lock:
+            if self._proxy_ctx_shared_browser and self._proxy_ctx is not None:
+                with contextlib.suppress(Exception):
+                    await self._proxy_ctx.close()
+                self._proxy_ctx = None
+            if self._direct_ctx is not None:
+                with contextlib.suppress(Exception):
+                    await self._direct_ctx.close()
+                self._direct_ctx = None
+            if self._direct_cm is not None:
+                with contextlib.suppress(Exception):
+                    await self._direct_cm.__aexit__(None, None, None)
+                self._direct_cm = None
+                self._direct_browser = None
+
+    async def _close_proxy(self) -> None:
+        async with self._proxy_lock:
+            if self._proxy_ctx is not None:
+                with contextlib.suppress(Exception):
+                    await self._proxy_ctx.close()
+                self._proxy_ctx = None
+            if self._proxy_cm is not None:
+                with contextlib.suppress(Exception):
+                    await self._proxy_cm.__aexit__(None, None, None)
+                self._proxy_cm = None
+                self._proxy_browser = None
+            self._proxy_ctx_shared_browser = False
+
+    async def _housekeeping_loop(self) -> None:
+        while True:
+            await asyncio.sleep(30.0)
+            try:
+                if self._active_ops > 0:
+                    continue
+                if (
+                    self._proxy_ctx is not None
+                    and time.monotonic() - self._proxy_last_used > PROXY_IDLE_CLOSE_SECONDS
+                ):
+                    log.info("Closing idle proxy context/browser to reclaim memory.")
+                    await self._close_proxy()
+
+                rss_mb = _read_rss_mb()
+                if rss_mb > BROWSER_MAX_RSS_MB and self._active_ops == 0:
+                    log.info("Worker RSS %.1f MiB > %d MiB while idle; recycling browser.", rss_mb, BROWSER_MAX_RSS_MB)
+                    await self._close_proxy()
+                    await self._close_direct()
+                    await self._ensure_direct_context()
+                    self._stats["browser_recycles"] += 1
+            except Exception as exc:
+                log.warning("Housekeeping warning: %s", exc)
+
+    def _cache_put(self, key: str, value: str) -> None:
+        self._resolve_cache[key] = value
+        self._resolve_cache.move_to_end(key)
+        while len(self._resolve_cache) > RESOLVE_CACHE_SIZE:
+            self._resolve_cache.popitem(last=False)
+
+    def _cache_get(self, key: str) -> str | None:
+        val = self._resolve_cache.get(key)
+        if val is not None:
+            self._resolve_cache.move_to_end(key)
+        return val
+
+    async def _scrape_google_once(
+        self,
+        ctx: t.Any,
+        *,
+        query: str,
+        pageno: int,
+        time_range: str,
+        safesearch: int,
+        lang: str,
+        route_name: str,
+    ) -> dict[str, t.Any]:
+        t0 = time.monotonic()
+        hl = "en"
+        if lang and lang not in ("all", "auto"):
+            hl = lang.split("-")[0].lower()[:5] or "en"
+        params: dict[str, str] = {"q": query, "hl": hl, "num": "10"}
+        if pageno > 1:
+            params["start"] = str((pageno - 1) * 10)
+        tbs_map = {"day": "qdr:d", "week": "qdr:w", "month": "qdr:m", "year": "qdr:y"}
+        if time_range in tbs_map:
+            params["tbs"] = tbs_map[time_range]
+        if safesearch >= 2:
+            params["safe"] = "active"
+        elif safesearch == 1:
+            params["safe"] = "medium"
+        else:
+            params["safe"] = "off"
+
+        target_url = f"https://www.google.com/search?{urlencode(params)}"
+        async with self._page_sem:
+            page = await ctx.new_page()
+            try:
+                resp = await page.goto(target_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+                http_status = resp.status if resp is not None else 0
+
+                if "consent.google." in page.url:
+                    btn = page.locator("button:has-text('Reject all'), button:has-text('Accept all')").first
+                    with contextlib.suppress(Exception):
+                        await btn.click(timeout=2500)
+                        await page.wait_for_load_state("domcontentloaded", timeout=4000)
+
+                if "/sorry" in page.url or http_status in (403, 429, 503):
+                    return {
+                        "engine": "google",
+                        "status": "blocked",
+                        "route": route_name,
+                        "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                        "error": f"challenged ({http_status})",
+                        "results": [],
+                    }
+
+                with contextlib.suppress(Exception):
+                    await page.wait_for_selector(
+                        "#rso h3, #search h3, #captcha-form, #topstuff",
+                        state="attached",
+                        timeout=3800,
+                    )
+
+                raw = await page.evaluate(GOOGLE_EXTRACT_JS)
+            finally:
+                with contextlib.suppress(Exception):
+                    await page.close()
+
+        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        if raw.get("hasCaptcha"):
+            return {
+                "engine": "google",
+                "status": "blocked",
+                "route": route_name,
+                "elapsed_ms": elapsed_ms,
+                "error": "captcha challenge",
+                "results": [],
+            }
+
+        results = []
+        for item in raw.get("items") or []:
+            raw_u = _unwrap_plain_google_redirect(str(item.get("raw_url") or "").strip())
+            if not raw_u:
+                continue
+            cloaked = _is_google_cloaked(raw_u)
+            title = str(item.get("title") or "").strip()
+            snippet, published = _split_snippet_date(str(item.get("snippet") or ""))
+            display_url = _build_display_url(
+                raw_url=raw_u,
+                cloaked=cloaked,
+                cite=str(item.get("cite") or ""),
+                site_name=str(item.get("site_name") or ""),
+                title=title,
+            )
+            results.append(
+                {
+                    "title": title,
+                    "url": raw_u,
+                    "display_url": display_url,
+                    "content": snippet,
+                    "published": published,
+                    "cloaked": cloaked,
+                    "route": route_name,
+                }
+            )
+
+        if not results and not raw.get("noResults"):
+            return {
+                "engine": "google",
+                "status": "error",
+                "route": route_name,
+                "elapsed_ms": elapsed_ms,
+                "error": "empty SERP",
+                "results": [],
+            }
+
+        return {
+            "engine": "google",
+            "status": "ok",
+            "route": route_name,
+            "elapsed_ms": elapsed_ms,
+            "error": "",
+            "results": results,
+        }
+
+    async def _scrape_brave_once(
+        self,
+        ctx: t.Any,
+        *,
+        query: str,
+        pageno: int,
+        time_range: str,
+        safesearch: int,
+        route_name: str,
+    ) -> dict[str, t.Any]:
+        t0 = time.monotonic()
+        safe_val = "strict" if safesearch >= 2 else ("moderate" if safesearch == 1 else "off")
+        with contextlib.suppress(Exception):
+            await ctx.add_cookies(
+                [{"name": "safesearch", "value": safe_val, "domain": "search.brave.com", "path": "/"}]
+            )
+
+        params: dict[str, str] = {"q": query, "source": "web"}
+        if pageno > 1:
+            params["offset"] = str(pageno - 1)
+        tf_map = {"day": "pd", "week": "pw", "month": "pm", "year": "py"}
+        if time_range in tf_map:
+            params["tf"] = tf_map[time_range]
+
+        target_url = f"https://search.brave.com/search?{urlencode(params)}"
+        async with self._page_sem:
+            page = await ctx.new_page()
+            try:
+                resp = await page.goto(target_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+                http_status = resp.status if resp is not None else 0
+                if http_status in (403, 429, 503):
+                    return {
+                        "engine": "brave",
+                        "status": "blocked",
+                        "route": route_name,
+                        "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                        "error": f"HTTP {http_status}",
+                        "results": [],
+                    }
+
+                with contextlib.suppress(Exception):
+                    await page.wait_for_selector(
+                        'div.snippet[data-type="web"], [data-type="web"], #pow-captcha, #results',
+                        state="attached",
+                        timeout=3800,
+                    )
+
+                raw = await page.evaluate(BRAVE_EXTRACT_JS)
+            finally:
+                with contextlib.suppress(Exception):
+                    await page.close()
+
+        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        if raw.get("hasCaptcha"):
+            return {
+                "engine": "brave",
+                "status": "blocked",
+                "route": route_name,
+                "elapsed_ms": elapsed_ms,
+                "error": "captcha challenge",
+                "results": [],
+            }
+
+        results = []
+        for item in raw.get("items") or []:
+            raw_u = str(item.get("raw_url") or "").strip()
+            if not raw_u:
+                continue
+            if raw_u.startswith("/"):
+                raw_u = urljoin("https://search.brave.com", raw_u)
+            cloaked = _is_brave_cloaked(raw_u)
+            title = str(item.get("title") or "").strip()
+            snippet, published = _split_snippet_date(str(item.get("snippet") or ""))
+            display_url = _build_display_url(
+                raw_url=raw_u,
+                cloaked=cloaked,
+                cite=str(item.get("cite") or ""),
+                site_name=str(item.get("site_name") or ""),
+                title=title,
+            )
+            results.append(
+                {
+                    "title": title,
+                    "url": raw_u,
+                    "display_url": display_url,
+                    "content": snippet,
+                    "published": published,
+                    "cloaked": cloaked,
+                    "route": route_name,
+                }
+            )
+
+        if not results and not raw.get("noResults"):
+            return {
+                "engine": "brave",
+                "status": "error",
+                "route": route_name,
+                "elapsed_ms": elapsed_ms,
+                "error": "empty SERP",
+                "results": [],
+            }
+
+        return {
+            "engine": "brave",
+            "status": "ok",
+            "route": route_name,
+            "elapsed_ms": elapsed_ms,
+            "error": "",
+            "results": results,
+        }
+
+    async def _run_engine_with_fallback(
+        self,
+        engine: str,
+        *,
+        query: str,
+        pageno: int,
+        time_range: str,
+        safesearch: int,
+        lang: str,
+    ) -> dict[str, t.Any]:
+        now = time.monotonic()
+        direct_in_cooldown = now < self._direct_cooldown_until.get(engine, 0.0)
+
+        async def _call(ctx: t.Any, route_name: str) -> dict[str, t.Any]:
+            if engine == "google":
+                return await self._scrape_google_once(
+                    ctx,
+                    query=query,
+                    pageno=pageno,
+                    time_range=time_range,
+                    safesearch=safesearch,
+                    lang=lang,
+                    route_name=route_name,
+                )
+            return await self._scrape_brave_once(
+                ctx,
+                query=query,
+                pageno=pageno,
+                time_range=time_range,
+                safesearch=safesearch,
+                route_name=route_name,
+            )
+
+        # 1. Try VPS Direct first unless Direct is currently in post-CAPTCHA cooldown
+        res: dict[str, t.Any] | None = None
+        if not direct_in_cooldown:
+            try:
+                direct_ctx = await self._ensure_direct_context()
+                self._direct_searches += 1
+                res = await _call(direct_ctx, "direct")
+                if res["status"] == "ok":
+                    self._stats["direct_hits"] += 1
+                    self._engine_last_route[engine] = "direct"
+                    self._engine_last_error[engine] = ""
+                    return res
+                if res["status"] == "blocked":
+                    log.warning(
+                        "Engine %s challenged on direct (%s); cooling down direct for %.0fs.",
+                        engine,
+                        res.get("error"),
+                        DIRECT_COOLDOWN_SECONDS,
+                    )
+                    self._direct_cooldown_until[engine] = time.monotonic() + DIRECT_COOLDOWN_SECONDS
+            except Exception as exc:
+                log.warning("Engine %s direct error: %s", engine, exc)
+                with contextlib.suppress(Exception):
+                    await self._close_direct()
+                res = {
+                    "engine": engine,
+                    "status": "error",
+                    "route": "direct",
+                    "elapsed_ms": 0.0,
+                    "error": str(exc)[:160],
+                    "results": [],
+                }
+
+        # 2. Fallback to Outbound SOCKS5 Proxy if configured & reachable
+        if _PROXY_CONFIGURED:
+            try:
+                proxy_ctx = await self._ensure_proxy_context()
+                if proxy_ctx is not None:
+                    self._proxy_searches += 1
+                    proxy_res = await _call(proxy_ctx, "proxy")
+                    if proxy_res["status"] == "ok":
+                        self._stats["proxy_fallbacks"] += 1
+                        self._engine_last_route[engine] = "proxy"
+                        self._engine_last_error[engine] = ""
+                        return proxy_res
+                    res = proxy_res
+            except Exception as exc:
+                log.warning("Engine %s proxy fallback error: %s", engine, exc)
+                with contextlib.suppress(Exception):
+                    await self._close_proxy()
+
+        # 3. If Direct was in cooldown and Proxy was unavailable/failed, give Direct one fresh attempt
+        if direct_in_cooldown and res is None:
+            try:
+                direct_ctx = await self._ensure_direct_context()
+                self._direct_searches += 1
+                res = await _call(direct_ctx, "direct")
+                if res["status"] == "ok":
+                    self._direct_cooldown_until[engine] = 0.0
+                    self._engine_last_route[engine] = "direct"
+                    self._engine_last_error[engine] = ""
+                    return res
+            except Exception as exc:
+                res = {
+                    "engine": engine,
+                    "status": "error",
+                    "route": "direct",
+                    "elapsed_ms": 0.0,
+                    "error": str(exc)[:160],
+                    "results": [],
+                }
+
+        final = res or {
+            "engine": engine,
+            "status": "error",
+            "route": "none",
+            "elapsed_ms": 0.0,
+            "error": "unavailable",
+            "results": [],
+        }
+        self._engine_last_route[engine] = final.get("route", "none")
+        self._engine_last_error[engine] = str(final.get("error") or "")
+        return final
+
+    async def search(
+        self,
+        *,
+        query: str,
+        engines: list[str],
+        pageno: int = 1,
+        time_range: str = "",
+        safesearch: int = 0,
+        lang: str = "all",
+    ) -> dict[str, t.Any]:
+        wanted = [e for e in engines if e in ("google", "brave")]
+        if not wanted:
+            wanted = ["google", "brave"]
+
+        self._stats["searches_total"] += 1
+        self._active_ops += 1
+        t0 = time.monotonic()
+        try:
+            tasks = [
+                self._run_engine_with_fallback(
+                    eng,
+                    query=query,
+                    pageno=pageno,
+                    time_range=time_range,
+                    safesearch=safesearch,
+                    lang=lang,
+                )
+                for eng in wanted
+            ]
+            outcomes = await asyncio.gather(*tasks)
+        finally:
+            self._active_ops -= 1
+
+        by_engine = {item["engine"]: item for item in outcomes}
+        any_ok = any(item["status"] == "ok" for item in outcomes)
+        return {
+            "ok": any_ok,
+            "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "engines": by_engine,
+        }
+
+    async def _resolve_with_ctx(self, ctx: t.Any, engine: str, raw_url: str) -> str | None:
+        if engine == "brave" or _is_brave_cloaked(raw_url):
+            m = _BRAVE_TOKEN_RE.search(raw_url)
+            if not m:
+                return None
+            tok = m.group(1)
+            req_url = f"https://search.brave.com/go/v1/{tok}?r=1"
+            resp = await ctx.request.get(
+                req_url,
+                max_redirects=0,
+                headers={"Referer": "https://search.brave.com/go/v1"},
+                timeout=5500,
+            )
+            loc = resp.headers.get("location") or ""
+            if loc:
+                cand = urljoin("https://search.brave.com", loc)
+                if _is_external_http_url(cand):
+                    return cand
+            if resp.status == 200:
+                body = await resp.text()
+                dm = _BRAVE_DEST_RE.search(body)
+                if dm:
+                    cand = html.unescape(dm.group(1).strip())
+                    if _is_external_http_url(cand):
+                        return cand
+            return None
+
+        # Google /goto or /url
+        unwrapped = _unwrap_plain_google_redirect(raw_url)
+        if _is_external_http_url(unwrapped):
+            return unwrapped
+
+        resp = await ctx.request.get(
+            raw_url,
+            max_redirects=0,
+            headers={"Referer": "https://www.google.com/"},
+            timeout=5500,
+        )
+        loc = resp.headers.get("location") or ""
+        if loc:
+            cand = urljoin("https://www.google.com", loc)
+            if _is_external_http_url(cand):
+                return cand
+        if resp.status == 200:
+            body = await resp.text()
+            for rx in (_META_REFRESH_RE, _JS_LOCATION_RE):
+                mm = rx.search(body)
+                if mm:
+                    cand = html.unescape(mm.group(1).strip())
+                    if _is_external_http_url(cand):
+                        return cand
+        return None
+
+    async def resolve(self, *, engine: str, url: str, route: str = "direct") -> str | None:
+        self._stats["resolves_total"] += 1
+        cached = self._cache_get(url)
+        if cached:
+            self._stats["resolve_cache_hits"] += 1
+            return cached
+
+        if _is_external_http_url(url):
+            return url
+
+        self._active_ops += 1
+        try:
+            ctx_order: list[t.Any] = []
+            if route == "proxy" and _PROXY_CONFIGURED:
+                p_ctx = await self._ensure_proxy_context()
+                if p_ctx is not None:
+                    ctx_order.append(p_ctx)
+                ctx_order.append(await self._ensure_direct_context())
+            else:
+                ctx_order.append(await self._ensure_direct_context())
+                if _PROXY_CONFIGURED and self._proxy_ctx is not None:
+                    ctx_order.append(self._proxy_ctx)
+
+            for ctx in ctx_order:
+                try:
+                    resolved = await self._resolve_with_ctx(ctx, engine, url)
+                    if resolved and _is_external_http_url(resolved):
+                        self._cache_put(url, resolved)
+                        return resolved
+                except Exception as exc:
+                    log.debug("Resolve attempt failed (%s): %s", engine, exc)
+            return None
+        finally:
+            self._active_ops -= 1
+
+    def health_snapshot(self) -> dict[str, t.Any]:
+        now = time.monotonic()
+        cooldowns = {
+            eng: max(0.0, round(until - now, 1))
+            for eng, until in self._direct_cooldown_until.items()
+        }
+        active_route = "direct"
+        if all(v > 0 for v in cooldowns.values()):
+            active_route = "proxy" if _PROXY_CONFIGURED else "cooldown"
+        elif any(r == "proxy" for r in self._engine_last_route.values()):
+            active_route = "mixed"
+        return {
+            "ok": self._direct_browser is not None,
+            "route": active_route,
+            "proxy_configured": _PROXY_CONFIGURED,
+            "engine_routes": dict(self._engine_last_route),
+            "engine_errors": dict(self._engine_last_error),
+            "direct_cooldown_remaining_s": cooldowns,
+            "rss_mb": _read_rss_mb(),
+            "resolve_cache_size": len(self._resolve_cache),
+            "stats": dict(self._stats),
+        }
+
+
+def _check_secret(request: web.Request) -> bool:
+    if not WORKER_SECRET:
+        return True
+    provided = request.headers.get("X-Browser-Worker-Secret", "")
+    return bool(provided and hmac.compare_digest(provided, WORKER_SECRET))
+
+
+def create_app(worker: BrowserWorker | None = None) -> web.Application:
+    bw = worker or BrowserWorker()
+
+    async def on_startup(_app: web.Application) -> None:
+        await bw.start()
+
+    async def on_cleanup(_app: web.Application) -> None:
+        await bw.close()
+
+    async def handle_health(request: web.Request) -> web.Response:
+        if not _check_secret(request) and request.remote not in ("127.0.0.1", "::1"):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        snap = bw.health_snapshot()
+        return web.json_response(snap, status=200 if snap["ok"] else 503)
+
+    async def handle_search(request: web.Request) -> web.Response:
+        if not _check_secret(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        try:
+            payload = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid json"}, status=400)
+        query = str(payload.get("query") or "").strip()[:500]
+        if not query:
+            return web.json_response({"error": "empty query"}, status=400)
+        engines = payload.get("engines")
+        if not isinstance(engines, list):
+            engines = ["google", "brave"]
+        pageno = max(1, min(20, int(payload.get("pageno") or 1)))
+        time_range = str(payload.get("time_range") or "").strip().lower()
+        safesearch = max(0, min(2, int(payload.get("safesearch") or 0)))
+        lang = str(payload.get("lang") or "all").strip()
+        result = await bw.search(
+            query=query,
+            engines=[str(e).lower() for e in engines],
+            pageno=pageno,
+            time_range=time_range,
+            safesearch=safesearch,
+            lang=lang,
+        )
+        return web.json_response(result)
+
+    async def handle_resolve(request: web.Request) -> web.Response:
+        if not _check_secret(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        try:
+            payload = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid json"}, status=400)
+        url = str(payload.get("url") or "").strip()
+        engine = str(payload.get("engine") or "").strip().lower()
+        route = str(payload.get("route") or "direct").strip().lower()
+        if not url:
+            return web.json_response({"error": "missing url"}, status=400)
+        t0 = time.monotonic()
+        resolved = await bw.resolve(engine=engine, url=url, route=route)
+        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        if not resolved:
+            return web.json_response({"ok": False, "elapsed_ms": elapsed_ms}, status=502)
+        return web.json_response({"ok": True, "url": resolved, "elapsed_ms": elapsed_ms})
+
+    app = web.Application()
+    app["worker"] = bw
+    app.on_startup.append(on_startup)
+    app.on_cleanup.append(on_cleanup)
+    app.router.add_get("/health", handle_health)
+    app.router.add_post("/search", handle_search)
+    app.router.add_post("/resolve", handle_resolve)
+    return app
+
+
+if __name__ == "__main__":
+    web.run_app(create_app(), host=HOST, port=PORT, access_log=None)

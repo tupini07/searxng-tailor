@@ -400,7 +400,10 @@ def _build_messages(query: str, sources: list[dict[str, str]]) -> list[dict[str,
     if sources:
         ctx_blocks = []
         for idx, src in enumerate(sources, start=1):
-            line = f"[{idx}] {src['title']}\nURL: {src['url']}"
+            shown_url = src["url"]
+            if "/tailor/goto?" in shown_url and src.get("domain"):
+                shown_url = f"https://{src['domain']}/"
+            line = f"[{idx}] {src['title']}\nURL: {shown_url}"
             if src.get("published"):
                 line += f"\nPublished: {src['published']}"
             if src.get("snippet"):
@@ -429,13 +432,19 @@ def _sanitize_sources(raw_results: t.Any, limit: int) -> list[dict[str, str]]:
         if not url.startswith(("http://", "https://")) or not title or url in seen_urls:
             continue
         seen_urls.add(url)
-        domain = (urlparse(url).hostname or "").lower()
-        if domain.startswith("www."):
-            domain = domain[4:]
+        explicit_dom = str(item.get("domain") or "").strip().lower()
+        if explicit_dom.startswith("www."):
+            explicit_dom = explicit_dom[4:]
+        if explicit_dom and re.match(r"^[a-z0-9.-]{2,120}$", explicit_dom):
+            domain = explicit_dom
+        else:
+            domain = (urlparse(url).hostname or "").lower()
+            if domain.startswith("www."):
+                domain = domain[4:]
         out.append(
             {
                 "title": title[:220],
-                "url": url[:1000],
+                "url": url[:2048],
                 "domain": domain[:120],
                 "snippet": str(item.get("snippet") or "").strip()[:600],
                 "published": str(item.get("published") or "").strip()[:64],

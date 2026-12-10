@@ -111,6 +111,8 @@ All settings have sensible defaults and can be overridden via container environm
 | `SEARXNG_TAILOR_AI_ALLOW_PRIVATE_URLS` | `false` | Allow browser-scoped (unsigned-in) AI configurations to connect to private/LAN or non-HTTPS URLs. |
 | `SEARXNG_TAILOR_OUTBOUND_PROXY` | *(unset)* | Optional outbound proxy URL (`socks5h://`, `socks5://`, `http://`, or `https://`) for search requests, with background health probing, direct media-proxy bypass, and automatic local fallback + UI warning banner when unreachable. |
 | `SEARXNG_TAILOR_OUTBOUND_PROXY_LABEL` | `outbound proxy` | Friendly display label shown in the **Account & Sync** routing card and fallback banner when `SEARXNG_TAILOR_OUTBOUND_PROXY` is set. |
+| `SEARXNG_TAILOR_BROWSER_SEARCH_URL` | *(unset)* | Optional URL of the resident Camoufox `browser_worker` service (e.g. `http://browser-worker:8091`) for native Google & Brave web search with on-click `/tailor/goto` uncloaking and automatic fallback to HTTP web engines (`duckduckgo`, `yahoo`, `google cse`). |
+| `SEARXNG_TAILOR_BROWSER_SEARCH_SECRET` | *(unset)* | Optional shared secret passed via `X-Browser-Worker-Secret` between SearXNG and `browser_worker`. |
 | `SEARXNG_TAILOR_CACHE_DIR` | `/tmp/searxng-tailor-<uid>` | Directory where synthesized theme templates are cached at startup. |
 
 ## Adding Custom Color Palettes

@@ -9,3 +9,16 @@ services:
       - ./config:/etc/searxng:rw
       - ./data:/var/cache/searxng:rw
       - ../tailor:/usr/local/searxng/searx/plugins/tailor:ro
+
+  # Optional resident Camoufox sidecar for native Google + Brave search (`docker compose --profile browser up -d`)
+  browser-worker:
+    profiles: ["browser"]
+    build: ../browser_worker
+    container_name: searxng-browser-worker
+    restart: unless-stopped
+    shm_size: "256mb"
+    mem_limit: 1536m
+    environment:
+      - BROWSER_WORKER_HOST=0.0.0.0
+      - BROWSER_WORKER_PORT=8091
+

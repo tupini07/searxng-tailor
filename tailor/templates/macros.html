@@ -74,9 +74,10 @@
 
 {%- macro result_sub_footer(result) -%}
   </div>
+  {%- set archive_target = result.parsed_url.geturl() if (result.url or '').startswith('/tailor/goto') and result.parsed_url else result.url -%}
   <div class="engines">
     {% for engine in result.engines %}<span>{{ engine }}</span>{% endfor %}
-    {{ icon_small('ellipsis-vertical') + result_link(cache_url + result.url, _('cached'), "cache_link") }}
+    {{ icon_small('ellipsis-vertical') + result_link(cache_url + archive_target, _('cached'), "cache_link") }}
   </div>{{- '' -}}
   <div class="break"></div>{{- '' -}}
 {%- endmacro -%}

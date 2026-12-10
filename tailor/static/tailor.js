@@ -473,27 +473,46 @@
     if (!info || typeof info !== "object") return;
     const enabled = Boolean(info.enabled);
     const healthy = Boolean(info.healthy);
+    const bs = info.browser_search && typeof info.browser_search === "object" ? info.browser_search : {};
+    const bsEnabled = Boolean(bs.enabled);
+    const bsHealthy = bs.healthy !== false;
+    const bsRoute = String(bs.route || "direct");
     const label = String(info.label || "outbound proxy");
     const lat = typeof info.latency_ms === "number" && Number.isFinite(info.latency_ms)
       ? ` · ${Math.round(info.latency_ms)} ms`
       : "";
     const reason = info.error ? ` (${info.error})` : "";
+    const bsReason = bs.error ? ` (${bs.error})` : "";
+    const anyEnabled = enabled || bsEnabled;
+    const isDegraded = (bsEnabled && !bsHealthy) || (enabled && !healthy);
 
     const card = document.getElementById("tailor-proxy-card");
     const cardText = document.getElementById("tailor-proxy-card-text");
     const cardBtn = document.getElementById("tailor-proxy-check-btn");
     if (card) {
-      card.hidden = !enabled;
-      card.classList.toggle("is-degraded", enabled && !healthy);
-      if (enabled && cardText) {
-        if (healthy) {
+      card.hidden = !anyEnabled;
+      card.classList.toggle("is-degraded", isDegraded);
+      if (anyEnabled && cardText) {
+        if (bsEnabled) {
+          if (!bsHealthy) {
+            setProxyLabelText(cardText, "", "Browser search", ` degraded${bsReason} — using fallback engines`);
+          } else if (enabled && !healthy) {
+            setProxyLabelText(cardText, "", label, ` standby unreachable${reason} — direct browser search active`);
+          } else if ((bsRoute === "proxy" || bsRoute === "mixed") && enabled) {
+            setProxyLabelText(cardText, "Browser search via ", label, lat);
+          } else if (enabled) {
+            setProxyLabelText(cardText, "Browser search active (direct) · ", label, ` standby${lat}`);
+          } else {
+            setProxyLabelText(cardText, "", "Browser search", ` active (${bsRoute})`);
+          }
+        } else if (healthy) {
           setProxyLabelText(cardText, "Routing via ", label, lat);
         } else {
           setProxyLabelText(cardText, "", label, ` unreachable${reason} — using local fallback`);
         }
       }
       if (cardBtn) {
-        cardBtn.textContent = healthy ? "Check" : "Retry";
+        cardBtn.textContent = !isDegraded ? "Check" : "Retry";
       }
     }
 
@@ -505,15 +524,19 @@
     document.querySelectorAll("[data-proxy-banner]").forEach((banner) => {
       const textEl = banner.querySelector("[data-proxy-banner-text]");
       const btnEl = banner.querySelector("[data-recheck-proxy]");
-      if (!enabled) {
+      if (!anyEnabled) {
         banner.hidden = true;
         banner.classList.remove("is-recovered");
         return;
       }
-      if (healthy) {
+      if (!isDegraded) {
         if (flashRecovered && !banner.hidden) {
           banner.classList.add("is-recovered");
-          setProxyLabelText(textEl, "", label, ` reconnected${lat} — proxied routing restored`);
+          if (bsEnabled && !enabled) {
+            setProxyLabelText(textEl, "", "Browser search", " recovered — active");
+          } else {
+            setProxyLabelText(textEl, "", label, ` reconnected${lat} — routing healthy`);
+          }
           if (btnEl) btnEl.hidden = true;
           proxyHideTimer = setTimeout(() => {
             document.querySelectorAll("[data-proxy-banner]").forEach((b) => {
@@ -531,7 +554,13 @@
       } else {
         banner.classList.remove("is-recovered");
         banner.hidden = false;
-        setProxyLabelText(textEl, "", label, ` unreachable${reason} — using local fallback`);
+        if (bsEnabled && !bsHealthy) {
+          setProxyLabelText(textEl, "", "Browser search", ` degraded${bsReason} — using fallback engines`);
+        } else if (bsEnabled) {
+          setProxyLabelText(textEl, "", label, ` standby unreachable${reason} — direct browser search active`);
+        } else {
+          setProxyLabelText(textEl, "", label, ` unreachable${reason} — using local fallback`);
+        }
         if (btnEl) {
           btnEl.hidden = false;
           btnEl.textContent = "Retry";
@@ -1843,9 +1872,11 @@
       if (favImg && favImg.src) {
         favByUrl.set(linkEl.href, favImg.src);
       }
+      const cardDom = (el.getAttribute("data-domain") || "").trim().toLowerCase();
       items.push({
         title,
         url: linkEl.href,
+        domain: cardDom || normHost(linkEl.href),
         snippet,
         published,
       });

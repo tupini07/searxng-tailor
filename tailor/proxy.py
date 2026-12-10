@@ -162,7 +162,13 @@ def _clear_engine_suspensions() -> None:
 
 
 def probe_proxy(*, force: bool = False, timeout: float = 1.5) -> dict[str, t.Any]:
-    """Probe the configured outbound proxy and update runtime failover state."""
+    """Probe the configured outbound proxy (and browser search worker) and update runtime failover state."""
+    with contextlib.suppress(Exception):
+        from searx.plugins.tailor.browser_search import is_browser_search_enabled, probe_browser_worker
+
+        if is_browser_search_enabled():
+            probe_browser_worker(force=force, timeout=min(2.5, timeout + 0.5))
+
     if not _ENABLED:
         return get_proxy_status()
 
@@ -226,6 +232,11 @@ def probe_proxy(*, force: bool = False, timeout: float = 1.5) -> dict[str, t.Any
 def get_proxy_status() -> dict[str, t.Any]:
     with _STATE_LOCK:
         snap = dict(_STATE)
+    browser_info: dict[str, t.Any] = {"enabled": False}
+    with contextlib.suppress(Exception):
+        from searx.plugins.tailor.browser_search import get_browser_search_status
+
+        browser_info = get_browser_search_status()
     return {
         "enabled": bool(snap["enabled"]),
         "healthy": bool(snap["healthy"]),
@@ -235,6 +246,7 @@ def get_proxy_status() -> dict[str, t.Any]:
         "last_checked_at": round(float(snap["last_checked_at"]), 1) if snap["last_checked_at"] else None,
         "degraded_since": round(float(snap["degraded_since"]), 1) if snap["degraded_since"] else None,
         "error": str(snap["last_error"] or ""),
+        "browser_search": browser_info,
     }
 
 
@@ -291,10 +303,16 @@ async def _get_proxied_client(
 def install_outbound_proxy() -> None:
     """Install SearXNG network failover hooks and start the health monitor if configured."""
     global _HOOKS_INSTALLED, _MONITOR_STARTED
-    if not _ENABLED:
+    browser_enabled = False
+    with contextlib.suppress(Exception):
+        from searx.plugins.tailor.browser_search import is_browser_search_enabled
+
+        browser_enabled = is_browser_search_enabled()
+
+    if not _ENABLED and not browser_enabled:
         return
 
-    if not _HOOKS_INSTALLED:
+    if _ENABLED and not _HOOKS_INSTALLED:
         import searx.network as sxng_net
         from curl_cffi.requests.exceptions import (
             ConnectionError as CurlConnectionError,
