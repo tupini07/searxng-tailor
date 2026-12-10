@@ -2085,7 +2085,7 @@
     qaBody.appendChild(wrap);
   };
 
-  const runQuickAnswer = async () => {
+  const runQuickAnswer = async ({ bypassCache = false } = {}) => {
     if (!qaCard || !qaBody) return;
     if (!aiState.loaded) await fetchAiConfig();
     if (!aiState.ready) return;
@@ -2123,6 +2123,7 @@
 
     try {
       const payload = { query, results: items };
+      if (bypassCache) payload.bypass_cache = true;
       const clientOverride = buildClientOverridePayload();
       if (clientOverride) payload.client_config = clientOverride;
 
@@ -2251,7 +2252,7 @@
   if (qaRegenBtn) {
     qaRegenBtn.addEventListener("click", () => {
       aiState.answered = false;
-      runQuickAnswer();
+      runQuickAnswer({ bypassCache: true });
     });
   }
 

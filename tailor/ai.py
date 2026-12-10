@@ -2,6 +2,7 @@
 """Quick Answer (AI) plugin for SearXNG — streams grounded LLM answers with inline citations."""
 
 from contextlib import closing
+import contextlib
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -10,6 +11,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import ssl
 import threading
 import time
@@ -35,6 +37,10 @@ if t.TYPE_CHECKING:
 AI_CONFIG_PATH = os.environ.get("SEARXNG_TAILOR_AI_CONFIG") or os.environ.get(
     "TAILOR_AI_CONFIG", "/etc/searxng/ai_config.json"
 )
+ACCOUNTS_DB_PATH = os.environ.get("SEARXNG_TAILOR_ACCOUNTS_DB") or os.environ.get(
+    "TAILOR_ACCOUNTS_DB", "/etc/searxng/accounts.db"
+)
+QA_CACHE_TTL_SECONDS = max(0, int(os.environ.get("SEARXNG_TAILOR_QA_CACHE_TTL", str(36 * 3600))))
 ENV_BASE_URL = (os.environ.get("SEARXNG_TAILOR_AI_BASE_URL") or "").strip()
 ENV_API_KEY = (os.environ.get("SEARXNG_TAILOR_AI_API_KEY") or "").strip()
 ENV_MODEL = (os.environ.get("SEARXNG_TAILOR_AI_MODEL") or "").strip()
@@ -52,6 +58,9 @@ TEST_TOKEN_TTL_SERVER = 900
 TEST_TOKEN_TTL_BROWSER = 86400 * 365
 
 _FILE_LOCK = threading.Lock()
+_QA_CACHE_LOCK = threading.Lock()
+_QA_DB_READY_PATH = ""
+_QA_LAST_PRUNE_TS = 0.0
 _FALLBACK_SECRET = os.urandom(32)
 _BLOCKED_METADATA_HOSTS = frozenset(
     {
@@ -93,6 +102,155 @@ def _hmac_key(app: "flask.Flask") -> bytes:
     if isinstance(sk, str) and sk:
         return (sk + "|tailor-ai-test").encode("utf-8")
     return _FALLBACK_SECRET
+
+
+@contextlib.contextmanager
+def _connect_qa_db():
+    conn = sqlite3.connect(ACCOUNTS_DB_PATH, timeout=4.0)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def _ensure_qa_cache_db() -> bool:
+    global _QA_DB_READY_PATH
+    if QA_CACHE_TTL_SECONDS <= 0:
+        return False
+    parent = os.path.dirname(ACCOUNTS_DB_PATH) or "."
+    if not os.path.isdir(parent):
+        return False
+    if _QA_DB_READY_PATH == ACCOUNTS_DB_PATH and os.path.exists(ACCOUNTS_DB_PATH):
+        return True
+    with _QA_CACHE_LOCK:
+        if _QA_DB_READY_PATH == ACCOUNTS_DB_PATH and os.path.exists(ACCOUNTS_DB_PATH):
+            return True
+        try:
+            with _connect_qa_db() as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS quick_answer_cache (
+                        cache_key TEXT PRIMARY KEY,
+                        query TEXT NOT NULL,
+                        model TEXT NOT NULL,
+                        answer_md TEXT NOT NULL,
+                        sources_json TEXT NOT NULL,
+                        created_at INTEGER NOT NULL
+                    )
+                    """
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_qa_cache_created ON quick_answer_cache(created_at)")
+            _QA_DB_READY_PATH = ACCOUNTS_DB_PATH
+            return True
+        except Exception:
+            return False
+
+
+def _make_qa_cache_key(query: str, model: str, cred_sig: str) -> str:
+    norm_q = re.sub(r"\s+", " ", (query or "").strip().lower())
+    norm_m = (model or "").strip().lower()
+    return hashlib.sha256(f"{cred_sig}|{norm_m}|{norm_q}".encode("utf-8")).hexdigest()
+
+
+def _lookup_qa_cache(cache_key: str) -> tuple[str, str, list[dict[str, t.Any]]] | None:
+    if not cache_key or not _ensure_qa_cache_db():
+        return None
+    cutoff = int(time.time()) - QA_CACHE_TTL_SECONDS
+    with contextlib.suppress(Exception):
+        with _connect_qa_db() as conn:
+            row = conn.execute(
+                "SELECT model, answer_md, sources_json FROM quick_answer_cache WHERE cache_key = ? AND created_at >= ?",
+                (cache_key, cutoff),
+            ).fetchone()
+            if not row:
+                return None
+            ans = str(row[1] or "").strip()
+            if not ans:
+                return None
+            raw_srcs = json.loads(str(row[2] or "[]"))
+            srcs = [dict(s) for s in raw_srcs if isinstance(s, dict)] if isinstance(raw_srcs, list) else []
+            return str(row[0] or ""), ans, srcs
+    return None
+
+
+def _store_qa_cache(
+    cache_key: str,
+    *,
+    query: str,
+    model: str,
+    answer_md: str,
+    sources: list[dict[str, t.Any]],
+) -> None:
+    global _QA_LAST_PRUNE_TS
+    if not cache_key or len((answer_md or "").strip()) < 16 or not _ensure_qa_cache_db():
+        return
+    now = int(time.time())
+    with contextlib.suppress(Exception):
+        with _connect_qa_db() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO quick_answer_cache (cache_key, query, model, answer_md, sources_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (cache_key, query[:600], model[:128], answer_md, json.dumps(sources), now),
+            )
+            if now - _QA_LAST_PRUNE_TS > 600:
+                _QA_LAST_PRUNE_TS = float(now)
+                conn.execute("DELETE FROM quick_answer_cache WHERE created_at < ?", (now - QA_CACHE_TTL_SECONDS,))
+
+
+def _qa_title_match_key(title: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (title or "").lower())[:48]
+
+
+def _refresh_cached_qa_sources(
+    cached_sources: list[dict[str, t.Any]],
+    fresh_sources: list[dict[str, t.Any]],
+) -> list[dict[str, t.Any]]:
+    """Refresh /tailor/goto tokens in cached Quick Answer sources using goto_cache or current page results."""
+    fresh_by_key: dict[tuple[str, str], dict[str, t.Any]] = {}
+    for fs in fresh_sources or []:
+        if not isinstance(fs, dict):
+            continue
+        dom = str(fs.get("domain") or "").lower()
+        tk = _qa_title_match_key(str(fs.get("title") or ""))
+        if dom and tk:
+            fresh_by_key.setdefault((dom, tk), fs)
+
+    try:
+        from searx.plugins.tailor import browser_search as _bs_mod
+    except ImportError:  # pragma: no cover
+        try:
+            import tailor.browser_search as _bs_mod  # type: ignore[no-redef]
+        except ImportError:
+            _bs_mod = None  # type: ignore[assignment]
+
+    refreshed: list[dict[str, t.Any]] = []
+    for src in cached_sources or []:
+        if not isinstance(src, dict):
+            continue
+        item = dict(src)
+        cur_u = str(item.get("url") or "")
+        dom = str(item.get("domain") or "").lower()
+        tk = _qa_title_match_key(str(item.get("title") or ""))
+        matched_fresh = fresh_by_key.get((dom, tk)) if (dom and tk) else None
+
+        if cur_u.startswith("/tailor/goto?"):
+            cached_real = _bs_mod.peek_cached_goto_url(cur_u) if _bs_mod is not None else None
+            if cached_real:
+                item["url"] = cached_real
+                item["display_url"] = cached_real[:500]
+            elif matched_fresh and matched_fresh.get("url"):
+                item["url"] = str(matched_fresh["url"])
+                if matched_fresh.get("display_url"):
+                    item["display_url"] = str(matched_fresh["display_url"])
+        if not item.get("favicon") and matched_fresh and matched_fresh.get("favicon"):
+            item["favicon"] = str(matched_fresh["favicon"])
+        refreshed.append(item)
+    return refreshed
 
 
 def _make_test_token(app: "flask.Flask", scope_key: str, cred_sig: str) -> str:
@@ -960,15 +1118,43 @@ class SXNGPlugin(Plugin):
             query = str(data.get("query") or "").strip()[:600]
             if not query:
                 return flask.jsonify({"error": "Empty query"}), 400
+            bypass_cache = bool(data.get("bypass_cache"))
 
             try:
-                endpoint_url, api_key, model, max_results, allow_private, _, _ = _resolve_runtime_credentials(
+                endpoint_url, api_key, model, max_results, allow_private, _, cred_sig = _resolve_runtime_credentials(
                     data, require_verified=True
                 )
             except ValueError as exc:
                 return flask.jsonify({"error": str(exc), "needs_config": True}), 400
 
             sources = _sanitize_sources(data.get("results"), max_results)
+            cache_key = _make_qa_cache_key(query, model, cred_sig)
+            if not bypass_cache:
+                cached_hit = _lookup_qa_cache(cache_key)
+                if cached_hit is not None:
+                    cached_model, cached_answer, cached_sources = cached_hit
+                    live_sources = _refresh_cached_qa_sources(cached_sources, sources)
+
+                    def _cached_stream() -> t.Iterator[str]:
+                        yield _sse_pack(
+                            {
+                                "type": "meta",
+                                "model": cached_model or model,
+                                "sources": live_sources,
+                                "cached": True,
+                            }
+                        )
+                        yield _sse_pack({"type": "delta", "text": cached_answer})
+                        yield _sse_pack({"type": "done", "cached": True})
+
+                    c_resp = flask.Response(
+                        flask.stream_with_context(_cached_stream()),
+                        mimetype="text/event-stream",
+                    )
+                    c_resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+                    c_resp.headers["X-Accel-Buffering"] = "no"
+                    return c_resp
+
             messages = _build_messages(query, sources)
             headers = _build_headers(endpoint_url, api_key)
             req_payload = {
@@ -978,7 +1164,8 @@ class SXNGPlugin(Plugin):
             }
 
             def _stream() -> t.Iterator[str]:
-                yield _sse_pack({"type": "meta", "model": model, "sources": sources})
+                yield _sse_pack({"type": "meta", "model": model, "sources": sources, "cached": False})
+                answer_chunks: list[str] = []
                 try:
                     for kind, item in _iter_upstream_events(
                         endpoint_url,
@@ -999,8 +1186,18 @@ class SXNGPlugin(Plugin):
                                 return
                             txt = _extract_delta_text(obj) if isinstance(obj, dict) else ""
                             if txt:
+                                answer_chunks.append(txt)
                                 yield _sse_pack({"type": "delta", "text": txt})
-                            yield _sse_pack({"type": "done"})
+                            full_txt = "".join(answer_chunks).strip()
+                            if full_txt:
+                                _store_qa_cache(
+                                    cache_key,
+                                    query=query,
+                                    model=model,
+                                    answer_md=full_txt,
+                                    sources=sources,
+                                )
+                            yield _sse_pack({"type": "done", "cached": False})
                             return
 
                         raw_bytes = item if isinstance(item, bytes) else str(item).encode("utf-8")
@@ -1025,9 +1222,19 @@ class SXNGPlugin(Plugin):
                             return
                         piece = _extract_delta_text(chunk_obj)
                         if piece:
+                            answer_chunks.append(piece)
                             yield _sse_pack({"type": "delta", "text": piece})
 
-                    yield _sse_pack({"type": "done"})
+                    full_txt = "".join(answer_chunks).strip()
+                    if full_txt:
+                        _store_qa_cache(
+                            cache_key,
+                            query=query,
+                            model=model,
+                            answer_md=full_txt,
+                            sources=sources,
+                        )
+                    yield _sse_pack({"type": "done", "cached": False})
                 except Exception as exc:
                     yield _sse_pack({"type": "error", "error": f"Request failed: {exc}"})
 

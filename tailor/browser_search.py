@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import threading
 from timeit import default_timer
 import time
@@ -28,6 +29,7 @@ except ImportError:  # pragma: no cover
 
 log = logging.getLogger("searx.plugins.tailor.browser_search")
 
+DB_PATH = os.environ.get("SEARXNG_TAILOR_ACCOUNTS_DB") or os.environ.get("TAILOR_ACCOUNTS_DB", "/etc/searxng/accounts.db")
 _WORKER_URL = os.environ.get("SEARXNG_TAILOR_BROWSER_SEARCH_URL", "").strip().rstrip("/")
 _WORKER_SECRET = os.environ.get("SEARXNG_TAILOR_BROWSER_SEARCH_SECRET", "").strip()
 _BROWSER_ENGINES_RAW = os.environ.get("SEARXNG_TAILOR_BROWSER_SEARCH_ENGINES", "google,brave")
@@ -38,6 +40,7 @@ _FALLBACK_ENGINES_RAW = os.environ.get(
 _SEARCH_TIMEOUT = max(3.0, float(os.environ.get("SEARXNG_TAILOR_BROWSER_TIMEOUT", "16.5")))
 _RESOLVE_TIMEOUT = max(2.0, float(os.environ.get("SEARXNG_TAILOR_GOTO_TIMEOUT", "6.0")))
 _GOTO_TTL_SECONDS = max(300, int(os.environ.get("SEARXNG_TAILOR_GOTO_TTL", str(7 * 86400))))
+_GOTO_CACHE_TTL_SECONDS = max(86400, int(os.environ.get("SEARXNG_TAILOR_GOTO_CACHE_TTL", str(90 * 86400))))
 
 BROWSER_ENGINES: tuple[str, ...] = tuple(
     e.strip().lower() for e in _BROWSER_ENGINES_RAW.split(",") if e.strip().lower() in ("google", "brave")
@@ -46,13 +49,22 @@ FALLBACK_WEB_ENGINES: frozenset[str] = frozenset(
     e.strip().lower() for e in _FALLBACK_ENGINES_RAW.split(",") if e.strip()
 )
 
-_EXPLICIT_BANG_MAP: dict[str, list[str]] = {
-    "!google": ["google"],
-    "!go": ["google"],
-    "!g": ["google"],
-    "!brave": ["brave"],
-    "!br": ["brave"],
+_EXPLICIT_BANG_MAP: dict[str, tuple[str, list[str]]] = {
+    "!google": ("general", ["google"]),
+    "!go": ("general", ["google"]),
+    "!g": ("general", ["google"]),
+    "!brave": ("general", ["brave"]),
+    "!br": ("general", ["brave"]),
+    "!gv": ("videos", ["google"]),
+    "!gvi": ("videos", ["google"]),
+    "!brv": ("videos", ["brave"]),
 }
+
+_VIDEO_BROWSER_ENGINE_NAMES = frozenset({"google", "brave", "google videos", "brave.videos"})
+
+_GOTO_DB_LOCK = threading.Lock()
+_GOTO_DB_READY_PATH = ""
+_LAST_GOTO_PRUNE_TS = 0.0
 
 _STATE_LOCK = threading.Lock()
 _STATE: dict[str, t.Any] = {
@@ -68,6 +80,10 @@ _STATE: dict[str, t.Any] = {
 _REL_AGO_RE = re.compile(r"^(\d+)\s+(minute|hour|day|week|month|year)s?\s+ago$", re.IGNORECASE)
 _CORE_TITLE_SPLIT_RE = re.compile(r"\s+(?:\||—|–|-|:)\s+")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_YT_VIDEO_ID_RE = re.compile(
+    r"(?:youtube(?:-nocookie)?\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/)|youtu\.be/)([A-Za-z0-9_-]{11})",
+    re.IGNORECASE,
+)
 
 
 def is_browser_search_enabled() -> bool:
@@ -315,6 +331,193 @@ def _looks_like_synthetic_display_url(display_url: str, title: str) -> bool:
     return False
 
 
+@contextlib.contextmanager
+def _connect_goto_db():
+    conn = sqlite3.connect(DB_PATH, timeout=4.0)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def _ensure_goto_cache_db() -> bool:
+    global _GOTO_DB_READY_PATH
+    parent = os.path.dirname(DB_PATH) or "."
+    if not os.path.isdir(parent):
+        return False
+    if _GOTO_DB_READY_PATH == DB_PATH and os.path.exists(DB_PATH):
+        return True
+    with _GOTO_DB_LOCK:
+        if _GOTO_DB_READY_PATH == DB_PATH and os.path.exists(DB_PATH):
+            return True
+        try:
+            with _connect_goto_db() as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS goto_cache (
+                        cloak_hash TEXT PRIMARY KEY,
+                        resolved_url TEXT NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    )
+                    """
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_goto_cache_updated ON goto_cache(updated_at)")
+            _GOTO_DB_READY_PATH = DB_PATH
+            return True
+        except Exception as exc:
+            log.debug("goto_cache init skipped: %s", exc)
+            return False
+
+
+def _cloak_cache_key(cloaked_url: str) -> str:
+    return f"u:{hashlib.sha256(cloaked_url.encode('utf-8')).hexdigest()}"
+
+
+def _host_title_cache_key(display_url: str, title: str) -> str:
+    host = _norm_host(display_url)
+    tnorm = _NON_ALNUM_RE.sub("", (title or "").lower())[:96]
+    if not host or host == "web.search.local" or len(tnorm) < 12:
+        return ""
+    return f"ht:{host}:{tnorm}"
+
+
+def lookup_cached_goto_url(
+    cloaked_url: str,
+    *,
+    display_url: str = "",
+    title: str = "",
+    allow_host_title: bool = False,
+) -> str | None:
+    if not cloaked_url or not _ensure_goto_cache_db():
+        return None
+    keys = [_cloak_cache_key(cloaked_url)]
+    if allow_host_title:
+        ht_key = _host_title_cache_key(display_url, title)
+        if ht_key:
+            keys.append(ht_key)
+    cutoff = int(time.time()) - _GOTO_CACHE_TTL_SECONDS
+    with contextlib.suppress(Exception):
+        with _connect_goto_db() as conn:
+            for k in keys:
+                row = conn.execute(
+                    "SELECT resolved_url FROM goto_cache WHERE cloak_hash = ? AND updated_at >= ?",
+                    (k, cutoff),
+                ).fetchone()
+                if row and _is_safe_redirect_destination(str(row[0] or "")):
+                    return str(row[0])
+    return None
+
+
+def store_cached_goto_url(
+    cloaked_url: str,
+    resolved_url: str,
+    *,
+    display_url: str = "",
+    title: str = "",
+) -> None:
+    global _LAST_GOTO_PRUNE_TS
+    if not cloaked_url or not _is_safe_redirect_destination(resolved_url) or not _ensure_goto_cache_db():
+        return
+    now = int(time.time())
+    rows_to_put = [(_cloak_cache_key(cloaked_url), resolved_url, now)]
+    ht_key = _host_title_cache_key(display_url, title)
+    if ht_key:
+        rows_to_put.append((ht_key, resolved_url, now))
+    with contextlib.suppress(Exception):
+        with _connect_goto_db() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO goto_cache (cloak_hash, resolved_url, updated_at) VALUES (?, ?, ?)",
+                rows_to_put,
+            )
+            if now - _LAST_GOTO_PRUNE_TS > 3600:
+                _LAST_GOTO_PRUNE_TS = float(now)
+                conn.execute("DELETE FROM goto_cache WHERE updated_at < ?", (now - _GOTO_CACHE_TTL_SECONDS,))
+
+
+def peek_cached_goto_url(raw_url: str, *, secret: str | None = None) -> str | None:
+    """Return an already-cached canonical URL for a /tailor/goto?t=... link without making upstream requests."""
+    u = str(raw_url or "").strip()
+    if not u:
+        return None
+    parsed = urllib.parse.urlparse(u)
+    if parsed.path != "/tailor/goto" or not parsed.query:
+        return None
+    qs = urllib.parse.parse_qs(parsed.query)
+    tok_list = qs.get("t")
+    if not tok_list or not tok_list[0]:
+        return None
+    payload, status = verify_goto_token(tok_list[0].strip(), secret=secret)
+    if status == "invalid" or payload is None:
+        return None
+    return lookup_cached_goto_url(
+        str(payload.get("u") or ""),
+        display_url=str(payload.get("d") or ""),
+        title=str(payload.get("q") or ""),
+        allow_host_title=True,
+    )
+
+
+def _recover_expired_goto_via_search(*, display_url: str, title: str) -> str | None:
+    """Perform a single on-demand search to recover an expired synthetic citation on click."""
+    if not _WORKER_URL or not title:
+        return None
+    host = _norm_host(display_url) if _is_safe_redirect_destination(display_url) else ""
+    q = f"site:{host} {title[:90]}" if host else title[:90]
+    try:
+        resp = _worker_json_request(
+            "/search",
+            method="POST",
+            payload={"query": q, "engines": ["brave", "google"], "pageno": 1, "category": "general"},
+            timeout=min(_SEARCH_TIMEOUT, 7.5),
+        )
+    except Exception as exc:
+        log.debug("Expired goto recovery search failed: %s", exc)
+        return None
+
+    engines_payload = resp.get("engines") if isinstance(resp, dict) else None
+    if not isinstance(engines_payload, dict):
+        return None
+
+    want_tkey = _core_title_key(title)
+    # Prefer uncloaked Brave match first, then fresh Google match
+    candidates: list[tuple[int, str, dict[str, t.Any]]] = []
+    for eng in ("brave", "google"):
+        info = engines_payload.get(eng) or {}
+        if info.get("status") != "ok":
+            continue
+        for idx, item in enumerate(info.get("results") or []):
+            if not isinstance(item, dict):
+                continue
+            cand_disp = str(item.get("display_url") or item.get("url") or "")
+            cand_host = _norm_host(cand_disp)
+            if host and cand_host and cand_host != host and not cand_host.endswith(f".{host}"):
+                continue
+            cand_tkey = _core_title_key(str(item.get("title") or ""))
+            title_bonus = 20 if (want_tkey and cand_tkey and want_tkey[:24] == cand_tkey[:24]) else 0
+            uncloaked_bonus = 10 if not item.get("cloaked") else 0
+            candidates.append((title_bonus + uncloaked_bonus - idx, eng, item))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    _, best_eng, best_item = candidates[0]
+    raw_u = str(best_item.get("url") or "").strip()
+    if not best_item.get("cloaked") and _is_safe_redirect_destination(raw_u):
+        return raw_u
+    if best_item.get("cloaked") and raw_u:
+        fresh = resolve_cloaked_url(
+            engine=best_eng,
+            cloaked_url=raw_u,
+            route=str(best_item.get("route") or "direct"),
+        )
+        if fresh and _is_safe_redirect_destination(fresh):
+            return fresh
+    return None
+
+
 def resolve_goto_url(
     raw_url: str,
     *,
@@ -335,12 +538,22 @@ def resolve_goto_url(
     payload, status = verify_goto_token(tok_list[0].strip(), secret=secret)
     if status == "invalid" or payload is None:
         return None
-    return resolve_cloaked_url(
+    cloaked_u = str(payload.get("u") or "")
+    disp_u = str(payload.get("d") or "")
+    title_h = str(payload.get("q") or "")
+    cached = lookup_cached_goto_url(cloaked_u)
+    if cached:
+        return cached
+    resolved = resolve_cloaked_url(
         engine=str(payload.get("e") or ""),
-        cloaked_url=str(payload.get("u") or ""),
+        cloaked_url=cloaked_u,
         route=str(payload.get("r") or "direct"),
         timeout=timeout,
     )
+    if resolved:
+        store_cached_goto_url(cloaked_u, resolved, display_url=disp_u, title=title_h)
+        return resolved
+    return lookup_cached_goto_url(cloaked_u, display_url=disp_u, title=title_h, allow_host_title=True)
 
 
 def handle_goto_request() -> "flask.Response":
@@ -349,14 +562,28 @@ def handle_goto_request() -> "flask.Response":
     if status == "invalid" or payload is None:
         return flask.Response("Invalid or tampered redirect link.", status=400, mimetype="text/plain")
 
+    cloaked_u = str(payload.get("u") or "").strip()
     display_fallback = str(payload.get("d") or "").strip()
     title_hint = str(payload.get("q") or "").strip()
 
-    resolved = resolve_cloaked_url(
-        engine=str(payload.get("e") or ""),
-        cloaked_url=str(payload.get("u") or ""),
-        route=str(payload.get("r") or "direct"),
-    )
+    resolved = lookup_cached_goto_url(cloaked_u)
+    if not resolved:
+        resolved = resolve_cloaked_url(
+            engine=str(payload.get("e") or ""),
+            cloaked_url=cloaked_u,
+            route=str(payload.get("r") or "direct"),
+        )
+        if resolved and _is_safe_redirect_destination(resolved):
+            store_cached_goto_url(cloaked_u, resolved, display_url=display_fallback, title=title_hint)
+
+    if not resolved:
+        resolved = lookup_cached_goto_url(
+            cloaked_u,
+            display_url=display_fallback,
+            title=title_hint,
+            allow_host_title=True,
+        )
+
     target = resolved if (resolved and _is_safe_redirect_destination(resolved)) else ""
     if not target:
         if _is_safe_redirect_destination(display_fallback) and not _looks_like_synthetic_display_url(
@@ -364,9 +591,15 @@ def handle_goto_request() -> "flask.Response":
         ):
             target = display_fallback
         elif title_hint:
-            host = _norm_host(display_fallback) if _is_safe_redirect_destination(display_fallback) else ""
-            re_q = f"site:{host} {title_hint}" if host else title_hint
-            target = f"/search?{urllib.parse.urlencode({'q': re_q})}"
+            recovered = _recover_expired_goto_via_search(display_url=display_fallback, title=title_hint)
+            if recovered and _is_safe_redirect_destination(recovered):
+                store_cached_goto_url(cloaked_u, recovered, display_url=display_fallback, title=title_hint)
+                resolved = recovered
+                target = recovered
+            else:
+                host = _norm_host(display_fallback) if _is_safe_redirect_destination(display_fallback) else ""
+                re_q = f"site:{host} {title_hint}" if host else title_hint
+                target = f"/search?{urllib.parse.urlencode({'q': re_q})}"
         elif _is_safe_redirect_destination(display_fallback):
             target = display_fallback
 
@@ -481,36 +714,62 @@ def _align_cross_engine_display_urls(
             row["display_url"] = best[1]
 
 
-def _select_plan_for_query(search_query: t.Any) -> tuple[bool, list[str], list[t.Any], list[t.Any]]:
-    """Return (should_run, wanted_browser_engines, keep_enginerefs, fallback_enginerefs)."""
+def _select_plan_with_category(
+    search_query: t.Any,
+) -> tuple[bool, str, list[str], list[t.Any], list[t.Any]]:
+    """Return (should_run, category, wanted_browser_engines, keep_enginerefs, fallback_enginerefs)."""
     if not _WORKER_URL:
-        return False, [], [], []
+        return False, "general", [], [], []
 
     q_text = str(getattr(search_query, "query", "") or "").strip()
     if not q_text:
-        return False, [], [], []
+        return False, "general", [], [], []
 
-    # Check explicit !google / !brave bang typed in the query
+    # Check explicit !google / !brave / !gv / !brv bang typed in the query
     parts = q_text.split(None, 1)
     first_tok = parts[0].lower() if parts else ""
     if first_tok in _EXPLICIT_BANG_MAP and len(parts) == 2 and parts[1].strip():
+        b_cat, b_engines = _EXPLICIT_BANG_MAP[first_tok]
         search_query.query = parts[1].strip()
-        return True, list(_EXPLICIT_BANG_MAP[first_tok]), [], []
+        return True, b_cat, list(b_engines), [], []
 
     enginerefs = list(getattr(search_query, "engineref_list", None) or [])
     categories = set(getattr(search_query, "categories", None) or [])
 
-    # Check if SearXNG already parsed an explicit !go / !br EngineRef
-    if enginerefs and all(getattr(r, "name", "").lower() in ("google", "brave") for r in enginerefs):
-        wanted = [r.name.lower() for r in enginerefs if r.name.lower() in ("google", "brave")]
-        return True, list(dict.fromkeys(wanted)), [], []
+    # Check if SearXNG already parsed an explicit !go / !br / !gv / !brv EngineRef
+    if enginerefs and all(getattr(r, "name", "").lower() in _VIDEO_BROWSER_ENGINE_NAMES for r in enginerefs):
+        is_vid = "videos" in categories or any(
+            getattr(r, "name", "").lower() in ("google videos", "brave.videos")
+            or getattr(r, "category", "").lower() == "videos"
+            for r in enginerefs
+        )
+        wanted: list[str] = []
+        for r in enginerefs:
+            rn = getattr(r, "name", "").lower()
+            base = "google" if rn.startswith("google") else "brave"
+            if base not in wanted:
+                wanted.append(base)
+        return True, ("videos" if is_vid else "general"), wanted, [], []
+
+    if "videos" in categories and "general" not in categories:
+        # Do not hijack explicit single-engine bangs like !yt, !vm, !dm
+        if len(enginerefs) == 1 and getattr(enginerefs[0], "name", "").lower() not in _VIDEO_BROWSER_ENGINE_NAMES:
+            return False, "videos", [], enginerefs, []
+
+        keep_refs = []
+        for ref in enginerefs:
+            rname = str(getattr(ref, "name", "") or "").lower()
+            if rname in _VIDEO_BROWSER_ENGINE_NAMES or rname == "duckduckgo videos":
+                continue
+            keep_refs.append(ref)
+        return True, "videos", list(BROWSER_ENGINES), keep_refs, []
 
     if "general" not in categories:
-        return False, [], enginerefs, []
+        return False, "general", [], enginerefs, []
 
     # Do not hijack explicit single-engine bangs like !ddg, !yh, !wp, !wb, !osrs
     if len(enginerefs) == 1 and getattr(enginerefs[0], "name", "").lower() not in ("google", "brave"):
-        return False, [], enginerefs, []
+        return False, "general", [], enginerefs, []
 
     keep_refs = []
     fallback_refs = []
@@ -524,7 +783,31 @@ def _select_plan_for_query(search_query: t.Any) -> tuple[bool, list[str], list[t
         else:
             keep_refs.append(ref)
 
-    return True, list(BROWSER_ENGINES), keep_refs, fallback_refs
+    return True, "general", list(BROWSER_ENGINES), keep_refs, fallback_refs
+
+
+def _select_plan_for_query(search_query: t.Any) -> tuple[bool, list[str], list[t.Any], list[t.Any]]:
+    """Return (should_run, wanted_browser_engines, keep_enginerefs, fallback_enginerefs)."""
+    should_run, _cat, wanted, keep_refs, fallback_refs = _select_plan_with_category(search_query)
+    return should_run, wanted, keep_refs, fallback_refs
+
+
+def _enrich_video_entry(disp_url: str, item: dict[str, t.Any]) -> dict[str, str]:
+    thumb = str(item.get("thumbnail") or "").strip()
+    iframe_src = str(item.get("iframe_src") or "").strip()
+    m = _YT_VIDEO_ID_RE.search(disp_url)
+    if m:
+        vid = m.group(1)
+        if not thumb or thumb.startswith("data:image/"):
+            thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+        if not iframe_src:
+            iframe_src = f"https://www.youtube-nocookie.com/embed/{vid}"
+    return {
+        "thumbnail": thumb,
+        "iframe_src": iframe_src,
+        "length": str(item.get("length") or "").strip(),
+        "author": str(item.get("author") or "").strip(),
+    }
 
 
 def on_pre_search(request: t.Any, search: t.Any) -> bool:
@@ -532,7 +815,7 @@ def on_pre_search(request: t.Any, search: t.Any) -> bool:
     if search_query is None:
         return True
 
-    should_run, wanted_engines, keep_refs, fallback_refs = _select_plan_for_query(search_query)
+    should_run, category, wanted_engines, keep_refs, fallback_refs = _select_plan_with_category(search_query)
     if not should_run:
         return True
 
@@ -544,6 +827,7 @@ def on_pre_search(request: t.Any, search: t.Any) -> bool:
         "time_range": str(getattr(search_query, "time_range", "") or ""),
         "safesearch": int(getattr(search_query, "safesearch", 0) or 0),
         "lang": str(getattr(search_query, "lang", "all") or "all"),
+        "category": category,
     }
 
     holder: dict[str, t.Any] = {"resp": None, "error": ""}
@@ -564,6 +848,7 @@ def on_pre_search(request: t.Any, search: t.Any) -> bool:
     search._tailor_browser_state = {
         "thread": worker_thread,
         "holder": holder,
+        "category": category,
         "wanted_engines": wanted_engines,
         "fallback_refs": fallback_refs,
         "started_at": default_timer(),
@@ -617,6 +902,8 @@ def on_post_search(request: t.Any, search: t.Any) -> None:
 
     holder = state["holder"]
     resp = holder.get("resp")
+    category = str(state.get("category") or "general")
+    is_videos = category == "videos"
     fallback_refs: list[t.Any] = state["fallback_refs"]
     rc = getattr(search, "result_container", None)
     if rc is None:
@@ -637,6 +924,11 @@ def on_post_search(request: t.Any, search: t.Any) -> None:
     if not isinstance(engines_payload, dict):
         engines_payload = {}
 
+    def _sxng_label(eng: str) -> str:
+        if not is_videos:
+            return eng
+        return "google videos" if eng == "google" else ("brave.videos" if eng == "brave" else eng)
+
     engine_items: dict[str, list[dict[str, t.Any]]] = {}
     any_failed = False
     any_ok = False
@@ -654,7 +946,7 @@ def on_post_search(request: t.Any, search: t.Any) -> None:
             any_failed = True
             engine_items[eng_name] = []
             with contextlib.suppress(Exception):
-                rc.add_unresponsive_engine(eng_name, str(info.get("error") or st))
+                rc.add_unresponsive_engine(_sxng_label(eng_name), str(info.get("error") or st))
 
     _align_cross_engine_display_urls(engine_items)
 
@@ -669,11 +961,12 @@ def on_post_search(request: t.Any, search: t.Any) -> None:
         Timing = None  # type: ignore[assignment]
 
     for eng_name in state["wanted_engines"]:
+        sxng_eng = _sxng_label(eng_name)
         info = engines_payload.get(eng_name) or {}
         elapsed_s = float(info.get("elapsed_ms") or 0.0) / 1000.0
         if Timing is not None and elapsed_s > 0:
             with contextlib.suppress(Exception):
-                rc.timings.append(Timing(engine=eng_name, total=elapsed_s, load=elapsed_s))
+                rc.timings.append(Timing(engine=sxng_eng, total=elapsed_s, load=elapsed_s))
 
         batch: list[dict[str, t.Any]] = []
         for item in engine_items.get(eng_name) or []:
@@ -703,30 +996,42 @@ def on_post_search(request: t.Any, search: t.Any) -> None:
                 "url": disp_url,
                 "title": title,
                 "content": str(item.get("content") or "").strip(),
-                "category": "general",
+                "category": "videos" if is_videos else "general",
             }
+            if is_videos:
+                entry["template"] = "videos.html"
+                vmeta = _enrich_video_entry(disp_url, item)
+                if vmeta["thumbnail"]:
+                    entry["thumbnail"] = vmeta["thumbnail"]
+                if vmeta["iframe_src"]:
+                    entry["iframe_src"] = vmeta["iframe_src"]
+                if vmeta["length"]:
+                    entry["length"] = vmeta["length"]
+                if vmeta["author"]:
+                    entry["author"] = vmeta["author"]
             pub_dt = _parse_published_date(str(item.get("published") or ""))
             if pub_dt is not None:
                 entry["publishedDate"] = pub_dt
             batch.append(entry)
 
         if batch:
-            rc.extend(eng_name, batch)
+            rc.extend(sxng_eng, batch)
             total_added += len(batch)
 
     if any_ok:
         rc.paging = True
-        route_summary = "proxy" if routes_used == {"proxy"} else ("mixed" if "proxy" in routes_used else "direct")
-        with _STATE_LOCK:
-            _STATE["healthy"] = True
-            _STATE["route"] = route_summary
-            _STATE["last_checked_at"] = time.time()
-            _STATE["last_error"] = ""
+        if not is_videos:
+            route_summary = "proxy" if routes_used == {"proxy"} else ("mixed" if "proxy" in routes_used else "direct")
+            with _STATE_LOCK:
+                _STATE["healthy"] = True
+                _STATE["route"] = route_summary
+                _STATE["last_checked_at"] = time.time()
+                _STATE["last_error"] = ""
 
     # Fallback to HTTP web engines if Camoufox failed or errored out with zero usable results
     if (not any_ok) or (total_added == 0 and any_failed):
         with _STATE_LOCK:
-            if not any_ok:
+            if not any_ok and not is_videos:
                 _STATE["healthy"] = False
                 _STATE["route"] = "fallback"
                 _STATE["last_checked_at"] = time.time()
@@ -737,7 +1042,7 @@ def on_post_search(request: t.Any, search: t.Any) -> None:
         return
 
     # Rewrite cloaked URLs to /tailor/goto?t=... while keeping parsed_url intact for favicons & breadcrumbs
-    browser_set = set(BROWSER_ENGINES)
+    browser_set = {"google videos", "brave.videos"} if is_videos else set(BROWSER_ENGINES)
     for res in list(getattr(rc, "main_results_map", {}).values()):
         cur_url = str(getattr(res, "url", "") or "")
         cur_title = str(getattr(res, "title", "") or "")
@@ -749,7 +1054,7 @@ def on_post_search(request: t.Any, search: t.Any) -> None:
         if cinfo is None:
             continue
         res_engines = set(getattr(res, "engines", None) or [])
-        # If a non-browser engine (e.g. wikipedia or wiby) also matched and supplied a direct URL, keep it direct!
+        # If a non-browser engine (e.g. wikipedia or youtube) also matched and supplied a direct URL, keep it direct!
         if res_engines and not res_engines.issubset(browser_set):
             continue
         res.url = build_goto_path(

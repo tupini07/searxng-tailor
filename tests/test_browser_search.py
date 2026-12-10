@@ -401,12 +401,10 @@ class BrowserSearchTests(unittest.TestCase):
             self.assertEqual(real, "https://forums.example.org/t/board-themes/991")
             mock_res.assert_called_once()
 
-    def test_assistant_llm_history_and_saved_message_uncloaking(self) -> None:
-        import json
-        import sqlite3
+    def test_assistant_llm_history_lazy_goto_cache_and_expired_recovery(self) -> None:
+        import asyncio
         import tempfile
 
-        bs = _load_browser_search()
         fake_flask = types.ModuleType("flask")
         fake_babel = types.ModuleType("flask_babel")
         fake_babel.gettext = lambda s: s
@@ -419,7 +417,11 @@ class BrowserSearchTests(unittest.TestCase):
         with tempfile.NamedTemporaryFile(suffix=".db") as tmp_db:
             with mock.patch.dict(
                 os.environ,
-                {"SEARXNG_TAILOR_ACCOUNTS_DB": tmp_db.name},
+                {
+                    "SEARXNG_TAILOR_ACCOUNTS_DB": tmp_db.name,
+                    "SEARXNG_TAILOR_BROWSER_SEARCH_URL": "http://127.0.0.1:8091",
+                    "SEARXNG_TAILOR_BROWSER_SEARCH_SECRET": "unit-test-worker-secret",
+                },
                 clear=False,
             ), mock.patch.dict(
                 sys.modules,
@@ -431,6 +433,9 @@ class BrowserSearchTests(unittest.TestCase):
                     "searx.plugins.tailor": fake_tailor_pkg,
                 },
             ):
+                import tailor.browser_search as bs
+
+                importlib.reload(bs)
                 import tailor.ai as tai
 
                 importlib.reload(tai)
@@ -441,29 +446,27 @@ class BrowserSearchTests(unittest.TestCase):
                 importlib.reload(tasst)
                 tasst._ensure_assistant_db()
 
+                # Assistant no longer schedules eager batch uncloaking
+                self.assertFalse(hasattr(tasst, "_schedule_uncloak_assistant_message"))
+
                 goto_1 = bs.build_goto_path(
                     engine="google",
                     cloaked_url="https://www.google.com/goto?url=CAES_ONE",
-                    display_url="https://www.reddit.com/r/2007scape/osrs-chess",
+                    display_url="https://www.reddit.com/r/2007scape/osrs-chess-plugin",
                     title="OSRS Chess Plugin",
+                    secret="unit-secret",
                 )
                 goto_2 = bs.build_goto_path(
                     engine="brave",
                     cloaked_url="https://search.brave.com/go/v1#TOK_TWO",
                     display_url="https://runelite.net/plugin-hub/show/chess",
                     title="Chess - RuneLite",
-                )
-                goto_uncited = bs.build_goto_path(
-                    engine="google",
-                    cloaked_url="https://www.google.com/goto?url=CAES_THREE",
-                    display_url="https://example.org/other",
-                    title="Other Post",
+                    secret="unit-secret",
                 )
 
                 sources = [
-                    {"title": "OSRS Chess Plugin", "url": goto_1, "display_url": "https://www.reddit.com/r/2007scape/osrs-chess", "domain": "reddit.com"},
+                    {"title": "OSRS Chess Plugin", "url": goto_1, "display_url": "https://www.reddit.com/r/2007scape/osrs-chess-plugin", "domain": "reddit.com"},
                     {"title": "Chess - RuneLite", "url": goto_2, "domain": "runelite.net"},
-                    {"title": "Other Post", "url": goto_uncited, "domain": "example.org"},
                 ]
                 history = [
                     {"role": "user", "content": "Tell me about OSRS chess", "meta": {}},
@@ -473,49 +476,210 @@ class BrowserSearchTests(unittest.TestCase):
                 llm_msgs = tasst._build_assistant_llm_messages(history, web_search_enabled=True)
                 asst_hist_text = llm_msgs[2]["content"]
                 self.assertNotIn("/tailor/goto?", asst_hist_text)
-                self.assertIn("https://www.reddit.com/r/2007scape/osrs-chess", asst_hist_text)
+                self.assertIn("https://www.reddit.com/r/2007scape/osrs-chess-plugin", asst_hist_text)
                 self.assertIn("https://runelite.net/", asst_hist_text)
 
-                # Persist message and verify only cited [1] and [2] are uncloaked into permanent URLs
-                with sqlite3.connect(tmp_db.name) as conn:
-                    conn.execute(
-                        "INSERT INTO assistant_threads (id, owner_key, title, model, web_search, created_at, updated_at) VALUES ('t1', 'u1', 'Chat', 'm', 1, 1, 1)"
-                    )
-                    meta_init = {
-                        "sources": sources,
-                        "steps": [{"type": "search", "query": "osrs chess", "results": [{**s, "cite_index": i + 1} for i, s in enumerate(sources)]}],
-                    }
-                    cur = conn.execute(
-                        "INSERT INTO assistant_messages (thread_id, role, content, model, meta_json, created_at) VALUES ('t1', 'assistant', ?, 'm', ?, 1)",
-                        ("See [1] and [2].", json.dumps(meta_init)),
-                    )
-                    msg_id = int(cur.lastrowid)
+                # First lazy click resolves via worker and persists to SQLite goto_cache; second click hits SQLite with 0 worker calls
+                with mock.patch.object(
+                    bs,
+                    "resolve_cloaked_url",
+                    return_value="https://www.reddit.com/r/2007scape/comments/1abcde/osrs_chess_plugin/",
+                ) as mock_res:
+                    first = bs.resolve_goto_url(goto_1, secret="unit-secret")
+                    second = bs.resolve_goto_url(goto_1, secret="unit-secret")
+                    self.assertEqual(first, "https://www.reddit.com/r/2007scape/comments/1abcde/osrs_chess_plugin/")
+                    self.assertEqual(second, first)
+                    self.assertEqual(mock_res.call_count, 1)
 
-                resolved_targets = {
-                    goto_1: "https://www.reddit.com/r/2007scape/comments/1abcde/osrs_chess_plugin/",
-                    goto_2: "https://runelite.net/plugin-hub/show/chess",
-                }
-                with mock.patch.object(bs, "resolve_goto_url", side_effect=lambda u: resolved_targets.get(u)) as mock_rg:
-                    count = tasst._uncloak_message_sources_sync(
-                        msg_id,
-                        "See [1] and [2].",
-                        sources,
-                        pause_seconds=0.0,
-                    )
-                    self.assertEqual(count, 2)
-                    # Uncited 3rd link was NOT resolved
-                    self.assertEqual(mock_rg.call_count, 2)
-
-                with sqlite3.connect(tmp_db.name) as conn:
-                    saved_meta = json.loads(
-                        conn.execute("SELECT meta_json FROM assistant_messages WHERE id = ?", (msg_id,)).fetchone()[0]
-                    )
+                # Even a different /tailor/goto token for the same (host, title) hits goto_cache via peek_cached_goto_url
+                older_goto_same_article = bs.build_goto_path(
+                    engine="google",
+                    cloaked_url="https://www.google.com/goto?url=CAES_OLDER_EXPIRED",
+                    display_url="https://www.reddit.com/r/2007scape/osrs-chess-plugin",
+                    title="OSRS Chess Plugin",
+                    secret="unit-secret",
+                )
                 self.assertEqual(
-                    saved_meta["sources"][0]["url"],
+                    bs.peek_cached_goto_url(older_goto_same_article, secret="unit-secret"),
                     "https://www.reddit.com/r/2007scape/comments/1abcde/osrs_chess_plugin/",
                 )
-                self.assertEqual(saved_meta["sources"][1]["url"], "https://runelite.net/plugin-hub/show/chess")
-                self.assertEqual(saved_meta["sources"][2]["url"], goto_uncited)
+
+                # Expired unclicked synthetic link recovers on demand via a single worker search
+                recovery_payload = {
+                    "ok": True,
+                    "engines": {
+                        "brave": {
+                            "status": "ok",
+                            "results": [
+                                {
+                                    "title": "New Board Stones Discussion",
+                                    "url": "https://www.reddit.com/r/baduk/comments/9xyz/new_board_stones_discussion/",
+                                    "display_url": "https://www.reddit.com/r/baduk/comments/9xyz/new_board_stones_discussion/",
+                                    "cloaked": False,
+                                }
+                            ],
+                        }
+                    },
+                }
+                with mock.patch.object(bs, "_worker_json_request", return_value=recovery_payload):
+                    rec = bs._recover_expired_goto_via_search(
+                        display_url="https://www.reddit.com/r/baduk/new-board-stones-discussion",
+                        title="New Board Stones Discussion",
+                    )
+                    self.assertEqual(rec, "https://www.reddit.com/r/baduk/comments/9xyz/new_board_stones_discussion/")
+
+                # Quick Answer SQLite cache stores, retrieves, and refreshes /tailor/goto sources
+                ck = tai._make_qa_cache_key("  OSRS   Chess  ", "gpt-test", "sig123")
+                self.assertEqual(ck, tai._make_qa_cache_key("osrs chess", "GPT-TEST", "sig123"))
+                tai._store_qa_cache(
+                    ck,
+                    query="osrs chess",
+                    model="gpt-test",
+                    answer_md="RuneLite has a community chess plugin [1] [2].",
+                    sources=[
+                        {"title": "OSRS Chess Plugin", "url": older_goto_same_article, "domain": "reddit.com", "snippet": "s1", "published": ""},
+                        {"title": "Chess - RuneLite", "url": goto_2, "domain": "runelite.net", "snippet": "s2", "published": ""},
+                    ],
+                )
+                hit = tai._lookup_qa_cache(ck)
+                assert hit is not None
+                c_model, c_ans, c_srcs = hit
+                self.assertEqual(c_model, "gpt-test")
+                self.assertIn("community chess plugin", c_ans)
+                fresh_page_sources = [
+                    {"title": "Chess - RuneLite", "url": "https://runelite.net/plugin-hub/show/chess", "domain": "runelite.net", "favicon": "data:image/png;base64,AA=="},
+                ]
+                with mock.patch.object(bs, "peek_cached_goto_url", side_effect=lambda u: bs.peek_cached_goto_url(u, secret="unit-secret") if "secret" not in u else None):
+                    pass
+                # Patch verify_goto_token default secret by signing with default key for _refresh_cached_qa_sources check
+                default_goto = bs.build_goto_path(
+                    engine="google",
+                    cloaked_url="https://www.google.com/goto?url=CAES_ONE",
+                    display_url="https://www.reddit.com/r/2007scape/osrs-chess-plugin",
+                    title="OSRS Chess Plugin",
+                )
+                c_srcs[0]["url"] = default_goto
+                refreshed = tai._refresh_cached_qa_sources(c_srcs, fresh_page_sources)
+                self.assertEqual(refreshed[0]["url"], "https://www.reddit.com/r/2007scape/comments/1abcde/osrs_chess_plugin/")
+                self.assertEqual(refreshed[1]["url"], "https://runelite.net/plugin-hub/show/chess")
+                self.assertEqual(refreshed[1]["favicon"], "data:image/png;base64,AA==")
+
+                # Verify BrowserWorker rate budget throttling & 5-minute search cache/coalescing
+                fake_aiohttp = types.ModuleType("aiohttp")
+                fake_aiohttp.web = types.SimpleNamespace(Application=object, Request=object, Response=object)
+                with mock.patch.dict(sys.modules, {"aiohttp": fake_aiohttp}):
+                    import browser_worker.server as bw
+
+                    worker = bw.BrowserWorker()
+                    calls = 0
+
+                    async def _fake_run(eng: str, **kwargs):
+                        nonlocal calls
+                        calls += 1
+                        await asyncio.sleep(0.02)
+                        return {
+                            "engine": eng,
+                            "status": "ok",
+                            "route": "direct",
+                            "elapsed_ms": 20.0,
+                            "error": "",
+                            "results": [{"title": "T", "url": "https://example.com", "display_url": "https://example.com", "content": "", "published": "", "cloaked": False, "route": "direct"}],
+                        }
+
+                    worker._run_engine_with_fallback = _fake_run  # type: ignore[method-assign]
+
+                    async def _exercise_cache_and_rate():
+                        r1, r2 = await asyncio.gather(
+                            worker.search(query="mwmbl search", engines=["brave"]),
+                            worker.search(query="  MWMBL   search ", engines=["brave"]),
+                        )
+                        self.assertTrue(r1["ok"] and r2["ok"])
+                        self.assertEqual(calls, 1)  # coalesced into 1 upstream scrape!
+                        r3 = await worker.search(query="mwmbl search", engines=["brave"])
+                        self.assertTrue(r3.get("cached"))
+                        self.assertEqual(calls, 1)  # served from 5-min search cache!
+
+                        # Exceed max_rpm=2 -> 3rd call throttles cleanly instead of spamming upstream
+                        ok1 = await worker._acquire_rate_slot("google", min_interval_ms=0, max_rpm=2, jitter_ms=0)
+                        ok2 = await worker._acquire_rate_slot("google", min_interval_ms=0, max_rpm=2, jitter_ms=0)
+                        ok3 = await worker._acquire_rate_slot("google", min_interval_ms=0, max_rpm=2, jitter_ms=0)
+                        self.assertTrue(ok1 and ok2)
+                        self.assertFalse(ok3)
+
+                    asyncio.run(_exercise_cache_and_rate())
+
+    def test_videos_category_orchestration_enriches_youtube_and_merges_engines(self) -> None:
+        bs = _load_browser_search()
+        sq = _DummyQuery(
+            "blender geometry nodes",
+            [
+                _DummyEngineRef("google videos", "videos"),
+                _DummyEngineRef("duckduckgo videos", "videos"),
+                _DummyEngineRef("vimeo", "videos"),
+            ],
+            categories=["videos"],
+        )
+        search = _DummySearch(sq)
+        fake_video_resp = {
+            "ok": True,
+            "category": "videos",
+            "elapsed_ms": 1350.0,
+            "engines": {
+                "google": {
+                    "status": "ok",
+                    "route": "proxy",
+                    "elapsed_ms": 1320.0,
+                    "results": [
+                        {
+                            "title": "Geometry Nodes Crash Course",
+                            "url": "https://www.google.com/goto?url=CAES_VID1",
+                            "display_url": "https://www.youtube.com/watch/geometry-nodes-crash-course",
+                            "content": "Learn nodes fast",
+                            "published": "2 months ago",
+                            "cloaked": True,
+                            "route": "proxy",
+                            "thumbnail": "data:image/jpeg;base64,/9j/4AAQ",
+                            "length": "18:42",
+                            "author": "Blender Guru",
+                        }
+                    ],
+                },
+                "brave": {
+                    "status": "ok",
+                    "route": "direct",
+                    "elapsed_ms": 940.0,
+                    "results": [
+                        {
+                            "title": "Geometry Nodes Crash Course",
+                            "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                            "display_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                            "content": "Learn nodes fast",
+                            "published": "2 months ago",
+                            "cloaked": False,
+                            "route": "direct",
+                            "thumbnail": "https://imgs.search.brave.com/thumb.jpg",
+                            "length": "18:42",
+                            "author": "Blender Guru",
+                        }
+                    ],
+                },
+            },
+        }
+        with mock.patch.object(bs, "_worker_json_request", return_value=fake_video_resp) as mock_req:
+            bs.on_pre_search(None, search)
+            # google videos + duckduckgo videos stripped; vimeo kept to run in parallel
+            self.assertEqual([r.name for r in sq.engineref_list], ["vimeo"])
+            bs.on_post_search(None, search)
+            sent_payload = mock_req.call_args.kwargs["payload"]
+            self.assertEqual(sent_payload["category"], "videos")
+
+        yt_key = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        self.assertIn(yt_key, search.result_container.main_results_map)
+        vid_card = search.result_container.main_results_map[yt_key]
+        self.assertEqual(sorted(vid_card.engines), ["brave.videos", "google videos"])
+        # Because Brave supplied the direct YouTube watch URL, the merged video card stays uncloaked!
+        self.assertEqual(vid_card.url, yt_key)
+
 
 
 if __name__ == "__main__":

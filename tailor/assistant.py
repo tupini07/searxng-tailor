@@ -641,117 +641,6 @@ def _clean_source_url_for_llm(src: dict[str, t.Any]) -> str:
     return f"https://{dom}/" if dom else ""
 
 
-_CITE_INDEX_RE = re.compile(r"\[(\d{1,2})\]")
-
-
-def _extract_priority_goto_urls(
-    answer_text: str,
-    sources: list[dict[str, t.Any]],
-    *,
-    max_resolve: int = 5,
-) -> list[str]:
-    if not sources:
-        return []
-    cited_indices: list[int] = []
-    seen_idx: set[int] = set()
-    for m in _CITE_INDEX_RE.finditer(answer_text or ""):
-        idx = int(m.group(1))
-        if 1 <= idx <= len(sources) and idx not in seen_idx:
-            seen_idx.add(idx)
-            cited_indices.append(idx)
-    if not cited_indices:
-        cited_indices = list(range(1, min(3, len(sources)) + 1))
-
-    targets: list[str] = []
-    seen_urls: set[str] = set()
-    for idx in cited_indices:
-        u = str(sources[idx - 1].get("url") or "").strip()
-        if "/tailor/goto?" in u and u not in seen_urls:
-            seen_urls.add(u)
-            targets.append(u)
-            if len(targets) >= max_resolve:
-                break
-    return targets
-
-
-def _uncloak_message_sources_sync(
-    msg_id: int,
-    answer_text: str,
-    sources: list[dict[str, t.Any]],
-    *,
-    max_resolve: int = 5,
-    pause_seconds: float = 0.2,
-) -> int:
-    targets = _extract_priority_goto_urls(answer_text, sources, max_resolve=max_resolve)
-    if not targets:
-        return 0
-    try:
-        from searx.plugins.tailor import browser_search as tailor_browser_search
-    except ImportError:  # pragma: no cover
-        import tailor.browser_search as tailor_browser_search  # type: ignore[no-redef]
-
-    resolved_map: dict[str, str] = {}
-    for i, goto_url in enumerate(targets):
-        if i > 0 and pause_seconds > 0:
-            time.sleep(pause_seconds)
-        real_url = tailor_browser_search.resolve_goto_url(goto_url)
-        if real_url:
-            resolved_map[goto_url] = real_url
-
-    if not resolved_map:
-        return 0
-
-    with contextlib.suppress(Exception):
-        with _connect() as conn:
-            row = conn.execute(
-                "SELECT meta_json FROM assistant_messages WHERE id = ?",
-                (msg_id,),
-            ).fetchone()
-            if not row:
-                return 0
-            meta = json.loads(row["meta_json"] or "{}")
-            if not isinstance(meta, dict):
-                return 0
-            changed = False
-            for src in meta.get("sources") or []:
-                if isinstance(src, dict):
-                    cur_u = str(src.get("url") or "")
-                    if cur_u in resolved_map:
-                        src["url"] = resolved_map[cur_u]
-                        src["display_url"] = resolved_map[cur_u][:500]
-                        changed = True
-            for step in meta.get("steps") or []:
-                if isinstance(step, dict):
-                    for res in step.get("results") or []:
-                        if isinstance(res, dict):
-                            cur_u = str(res.get("url") or "")
-                            if cur_u in resolved_map:
-                                res["url"] = resolved_map[cur_u]
-                                res["display_url"] = resolved_map[cur_u][:500]
-                                changed = True
-            if changed:
-                conn.execute(
-                    "UPDATE assistant_messages SET meta_json = ? WHERE id = ?",
-                    (json.dumps(meta), msg_id),
-                )
-    return len(resolved_map)
-
-
-def _schedule_uncloak_assistant_message(
-    msg_id: int,
-    answer_text: str,
-    sources: list[dict[str, t.Any]],
-) -> None:
-    if not msg_id or not any("/tailor/goto?" in str(s.get("url") or "") for s in (sources or []) if isinstance(s, dict)):
-        return
-    snap = [dict(s) for s in sources if isinstance(s, dict)]
-    threading.Thread(
-        target=_uncloak_message_sources_sync,
-        args=(msg_id, answer_text, snap),
-        daemon=True,
-    ).start()
-
-
 def _format_tool_results_for_llm(
     query: str,
     step_results: list[dict[str, t.Any]],
@@ -851,7 +740,6 @@ def register_assistant_routes(app: "flask.Flask", *, plugin_id: str) -> None:
         seed_answer = str(seed.get("answer") or "").strip()[:30000] if seed else ""
         seed_model = str(seed.get("answer_model") or seed.get("model") or "").strip()[:128] if seed else ""
         seed_sources = tailor_ai._sanitize_sources(seed.get("sources"), 12) if seed else []
-        seeded_asst_id = 0
 
         raw_title = str(data.get("title") or "").strip()[:80]
         title_manual = 1 if raw_title else 0
@@ -896,23 +784,19 @@ def register_assistant_routes(app: "flask.Flask", *, plugin_id: str) -> None:
                         else []
                     ),
                 }
-                cur_seed = conn.execute(
+                conn.execute(
                     """
                     INSERT INTO assistant_messages (thread_id, role, content, model, meta_json, created_at)
                     VALUES (?, 'assistant', ?, ?, ?, ?)
                     """,
                     (thread_id, seed_answer, seed_model or model, json.dumps(asst_meta), now),
                 )
-                seeded_asst_id = int(cur_seed.lastrowid or 0)
 
             t_row = conn.execute("SELECT * FROM assistant_threads WHERE id = ?", (thread_id,)).fetchone()
             m_rows = conn.execute(
                 "SELECT * FROM assistant_messages WHERE thread_id = ? ORDER BY id ASC",
                 (thread_id,),
             ).fetchall()
-
-        if seeded_asst_id and seed_sources:
-            _schedule_uncloak_assistant_message(seeded_asst_id, seed_answer, seed_sources)
 
         resp = flask.jsonify(
             {
@@ -1403,8 +1287,6 @@ def register_assistant_routes(app: "flask.Flask", *, plugin_id: str) -> None:
                         "SELECT title_manual, title_derived FROM assistant_threads WHERE id = ?",
                         (thread_id,),
                     ).fetchone()
-
-                _schedule_uncloak_assistant_message(asst_msg_id, final_answer, turn_sources)
 
                 yield tailor_ai._sse_pack(
                     {

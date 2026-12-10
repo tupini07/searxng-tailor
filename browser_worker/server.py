@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import contextlib
 import errno
 import hmac
 import html
 import logging
 import os
+import random
 import re
 import socket
 import time
@@ -38,6 +39,17 @@ BROWSER_MAX_RSS_MB = max(512, int(os.environ.get("BROWSER_MAX_RSS_MB", "950")))
 PAGE_TIMEOUT_MS = max(3000, int(os.environ.get("PAGE_TIMEOUT_MS", "9000")))
 MAX_CONCURRENT_PAGES = max(2, int(os.environ.get("MAX_CONCURRENT_PAGES", "4")))
 RESOLVE_CACHE_SIZE = max(256, int(os.environ.get("RESOLVE_CACHE_SIZE", "4096")))
+SEARCH_CACHE_TTL_SECONDS = max(0.0, float(os.environ.get("SEARCH_CACHE_TTL_SECONDS", "300")))
+SEARCH_CACHE_SIZE = max(32, int(os.environ.get("SEARCH_CACHE_SIZE", "256")))
+
+# Global cross-user throughput & human pacing budgets
+GOOGLE_MIN_INTERVAL_MS = max(100, int(os.environ.get("GOOGLE_MIN_INTERVAL_MS", "750")))
+BRAVE_MIN_INTERVAL_MS = max(100, int(os.environ.get("BRAVE_MIN_INTERVAL_MS", "550")))
+RESOLVE_MIN_INTERVAL_MS = max(50, int(os.environ.get("RESOLVE_MIN_INTERVAL_MS", "350")))
+GOOGLE_MAX_RPM = max(2, int(os.environ.get("GOOGLE_MAX_RPM", "16")))
+BRAVE_MAX_RPM = max(2, int(os.environ.get("BRAVE_MAX_RPM", "22")))
+RESOLVE_MAX_RPM = max(4, int(os.environ.get("RESOLVE_MAX_RPM", "24")))
+MAX_QUEUE_WAIT_SECONDS = max(1.5, float(os.environ.get("MAX_QUEUE_WAIT_SECONDS", "8.0")))
 
 BLOCK_RESOURCE_TYPES = frozenset({"image", "media", "font", "beacon", "websocket"})
 BLOCK_URL_SUBSTRINGS = (
@@ -103,6 +115,39 @@ _BRAVE_DEST_RE = re.compile(
 )
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9]+")
 _DOMAIN_LIKE_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?::\d{2,5})?$", re.IGNORECASE)
+_YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def _extract_youtube_id(url: str) -> str:
+    if not url or not url.startswith(("http://", "https://")):
+        return ""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host == "youtu.be":
+        cand = (parsed.path or "").strip("/").split("/")[0]
+        return cand if _YT_ID_RE.match(cand) else ""
+    if host == "youtube.com" or host.endswith(".youtube.com"):
+        if parsed.path == "/watch":
+            vals = parse_qs(parsed.query).get("v")
+            if vals and _YT_ID_RE.match(vals[0]):
+                return vals[0]
+        parts = [p for p in (parsed.path or "").strip("/").split("/") if p]
+        if len(parts) >= 2 and parts[0] in ("shorts", "embed", "live", "v") and _YT_ID_RE.match(parts[1]):
+            return parts[1]
+    return ""
+
+
+def _enrich_video_media(url: str, raw_thumb: str) -> tuple[str, str]:
+    """Return (thumbnail_url, iframe_src) for a video result."""
+    yt_id = _extract_youtube_id(url)
+    if yt_id:
+        thumb = f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg"
+        iframe = f"https://www.youtube-nocookie.com/embed/{yt_id}"
+        return thumb, iframe
+    clean_thumb = str(raw_thumb or "").strip()
+    if clean_thumb.startswith(("https://", "http://", "data:image/jpeg;base64,", "data:image/png;base64,", "data:image/webp;base64,")):
+        return clean_thumb, ""
+    return "", ""
 
 
 def _read_rss_mb() -> float:
@@ -480,6 +525,189 @@ BRAVE_EXTRACT_JS = r"""
 }
 """
 
+GOOGLE_VIDEO_EXTRACT_JS = r"""
+() => {
+  const out = [];
+  const seen = new Set();
+  const root = document.getElementById("rso") || document.getElementById("search") || document.body;
+  const headings = Array.from(root.querySelectorAll("h3"));
+  const durRe = /^(?:\d{1,2}:)?\d{1,2}:\d{2}$/;
+
+  for (const h3 of headings) {
+    const a = h3.closest("a[href]");
+    if (!a) continue;
+    const href = a.href || a.getAttribute("href") || "";
+    if (!href || seen.has(href)) continue;
+    if (href.includes("google.com/search?")) continue;
+
+    const title = (h3.innerText || "").replace(/\s+/g, " ").trim();
+    if (!title) continue;
+
+    let card = a.parentElement;
+    while (card && card !== root && card.querySelectorAll("h3").length <= 1) {
+      if (card.parentElement && card.parentElement !== root && card.parentElement.querySelectorAll("h3").length <= 1) {
+        card = card.parentElement;
+      } else {
+        break;
+      }
+    }
+    seen.add(href);
+
+    let thumb = "";
+    if (card) {
+      const imgs = Array.from(card.querySelectorAll("img"));
+      for (const im of imgs) {
+        const src = im.getAttribute("src") || im.src || "";
+        if (!src || src.startsWith("data:image/gif") || src.startsWith("data:image/svg")) continue;
+        if (src.startsWith("https://") || src.length > 80) {
+          thumb = src;
+          break;
+        }
+      }
+    }
+
+    const citeEl = (card || a).querySelector("cite");
+    let cite = ((citeEl && citeEl.innerText) || "").replace(/\s+/g, " ").trim();
+    let length = "";
+    let author = "";
+    let published = "";
+    let siteName = "";
+    let snippet = "";
+
+    const lines = ((card ? card.innerText : a.innerText) || "")
+      .split(/\r?\n/)
+      .map((s) => s.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+
+    for (const ln of lines) {
+      if (ln === title) continue;
+      if (!length && durRe.test(ln)) {
+        length = ln;
+        continue;
+      }
+      if (!cite && ln.includes("›") && !ln.includes(" ")) {
+        cite = ln;
+        continue;
+      }
+      if (!cite && /^[a-z0-9.-]+\.[a-z]{2,}\s*›/i.test(ln)) {
+        cite = ln;
+        continue;
+      }
+      if (ln.includes("·")) {
+        const parts = ln.split("·").map((p) => p.trim()).filter(Boolean);
+        if (parts.length >= 2 && !/\bcomments\b/i.test(ln)) {
+          siteName = siteName || parts[0];
+          if (parts.length >= 3) {
+            author = author || parts[1];
+            published = published || parts[parts.length - 1];
+          } else {
+            published = published || parts[1];
+          }
+          continue;
+        }
+      }
+      if (/key moments in this video/i.test(ln)) continue;
+      if (ln.length > snippet.length && ln !== cite) {
+        snippet = ln;
+      }
+    }
+
+    out.push({ title, raw_url: href, cite, site_name: siteName, snippet, length, author, published, thumbnail: thumb });
+    if (out.length >= 15) break;
+  }
+
+  const bodyText = (document.body?.innerText || "").slice(0, 2500);
+  const hasCaptcha = Boolean(
+    document.querySelector("#captcha-form, form[action*='sorry'], iframe[src*='recaptcha']") ||
+    location.pathname.startsWith("/sorry") ||
+    bodyText.includes("unusual traffic from your computer network")
+  );
+  const noResults = Boolean(
+    bodyText.includes("did not match any documents") ||
+    bodyText.includes("did not match any video results") ||
+    bodyText.includes("No results found for")
+  );
+  return { items: out, hasCaptcha, noResults, finalUrl: location.href };
+}
+"""
+
+BRAVE_VIDEO_EXTRACT_JS = r"""
+() => {
+  const out = [];
+  const seen = new Set();
+  const durRe = /^(?:\d{1,2}:)?\d{1,2}:\d{2}$/;
+  const dateRe = /^(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},\s+\d{4}|\d+\s+(?:minute|hour|day|week|month|year)s?\s+ago|\d{4}-\d{2}-\d{2})$/i;
+  const cards = Array.from(document.querySelectorAll('div.snippet[data-type="videos"], div.snippet'));
+
+  for (const card of cards) {
+    const a = card.querySelector("a.l1[href]") || card.querySelector("a.thumbnail[href]") || card.querySelector("a[href]");
+    if (!a) continue;
+    const href = a.href || a.getAttribute("href") || "";
+    if (!href || href.includes("brave.com/videos") || seen.has(href)) continue;
+    seen.add(href);
+
+    const titleEl = card.querySelector(".title, .search-snippet-title");
+    const title = ((titleEl ? (titleEl.getAttribute("title") || titleEl.innerText) : a.innerText) || "").replace(/\s+/g, " ").trim();
+    if (!title) continue;
+
+    const durEl = card.querySelector(".duration");
+    let length = ((durEl && durEl.innerText) || "").replace(/\s+/g, " ").trim();
+
+    const thumbImg = card.querySelector("a.thumbnail img, .result-thumbnail-wrapper img");
+    const thumbnail = (thumbImg && (thumbImg.getAttribute("src") || thumbImg.src)) || "";
+
+    const siteWrap = card.querySelector(".site-name-content");
+    const siteRaw = ((siteWrap && siteWrap.innerText) || "").replace(/\s+/g, " ").trim();
+    let siteName = "";
+    let author = "";
+    if (siteRaw) {
+      const sp = siteRaw.split(/\s*›\s*/).map((s) => s.trim()).filter(Boolean);
+      if (sp.length >= 1) siteName = sp[0];
+      if (sp.length >= 2) author = sp.slice(1).join(" · ");
+    }
+
+    let snippet = "";
+    let published = "";
+    const lines = (card.innerText || "")
+      .split(/\r?\n/)
+      .map((s) => s.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    for (const ln of lines) {
+      if (ln === title || ln === siteRaw) continue;
+      if (!length && durRe.test(ln)) {
+        length = ln;
+        continue;
+      }
+      if (!published && dateRe.test(ln)) {
+        published = ln;
+        continue;
+      }
+      if (ln.length > snippet.length) {
+        snippet = ln;
+      }
+    }
+
+    out.push({ title, raw_url: href, cite: "", site_name: siteName, snippet, length, author, published, thumbnail });
+    if (out.length >= 24) break;
+  }
+
+  const bodyText = (document.body?.innerText || "").slice(0, 2500);
+  const titleText = document.title || "";
+  const hasCaptcha = Boolean(
+    document.querySelector("#pow-captcha, form[action*='captcha']") ||
+    titleText.toLowerCase().includes("captcha") ||
+    bodyText.includes("Verifying you're not a bot") ||
+    bodyText.includes("Please confirm you're not a robot") ||
+    bodyText.includes("Too Many Requests")
+  );
+  const noResults = Boolean(
+    bodyText.includes("Not many great matches came back for your search") ||
+    bodyText.includes("No results found")
+  );
+  return { items: out, hasCaptcha, noResults, finalUrl: location.href };
+}
+"""
+
 
 class BrowserWorker:
     """Manages a warm resident AsyncCamoufox instance, optional proxy fallback, and LRU resolve cache."""
@@ -503,13 +731,43 @@ class BrowserWorker:
         self._page_sem = asyncio.Semaphore(MAX_CONCURRENT_PAGES)
         self._active_ops = 0
 
-        self._direct_cooldown_until: dict[str, float] = {"google": 0.0, "brave": 0.0}
-        self._direct_strikes: dict[str, int] = {"google": 0, "brave": 0}
+        self._direct_cooldown_until: dict[str, float] = {
+            "google": 0.0,
+            "brave": 0.0,
+            "google_videos": 0.0,
+            "brave_videos": 0.0,
+        }
+        self._direct_strikes: dict[str, int] = {
+            "google": 0,
+            "brave": 0,
+            "google_videos": 0,
+            "brave_videos": 0,
+        }
         self._engine_last_route: dict[str, str] = {"google": "direct", "brave": "direct"}
         self._engine_last_error: dict[str, str] = {"google": "", "brave": ""}
         self._resolve_cache: OrderedDict[str, str] = OrderedDict()
+        self._search_cache: OrderedDict[tuple[t.Any, ...], tuple[float, dict[str, t.Any]]] = OrderedDict()
+        self._inflight_searches: dict[tuple[t.Any, ...], asyncio.Future[dict[str, t.Any]]] = {}
+
+        self._rate_locks: dict[str, asyncio.Lock] = {
+            "google": asyncio.Lock(),
+            "brave": asyncio.Lock(),
+            "resolve_google": asyncio.Lock(),
+            "resolve_brave": asyncio.Lock(),
+        }
+        self._rate_last_ts: dict[str, float] = {}
+        self._rate_windows: dict[str, deque[float]] = {
+            "google": deque(),
+            "brave": deque(),
+            "resolve_google": deque(),
+            "resolve_brave": deque(),
+        }
+
         self._stats = {
             "searches_total": 0,
+            "search_cache_hits": 0,
+            "coalesced_hits": 0,
+            "throttled_requests": 0,
             "direct_hits": 0,
             "proxy_fallbacks": 0,
             "pow_solves": 0,
@@ -736,6 +994,74 @@ class BrowserWorker:
             self._resolve_cache.move_to_end(key)
         return val
 
+    def _search_cache_get(self, key: tuple[t.Any, ...]) -> dict[str, t.Any] | None:
+        if SEARCH_CACHE_TTL_SECONDS <= 0:
+            return None
+        entry = self._search_cache.get(key)
+        if entry is None:
+            return None
+        ts, payload = entry
+        if time.monotonic() - ts > SEARCH_CACHE_TTL_SECONDS:
+            self._search_cache.pop(key, None)
+            return None
+        self._search_cache.move_to_end(key)
+        return payload
+
+    def _search_cache_put(self, key: tuple[t.Any, ...], payload: dict[str, t.Any]) -> None:
+        if SEARCH_CACHE_TTL_SECONDS <= 0 or not payload.get("ok"):
+            return
+        self._search_cache[key] = (time.monotonic(), payload)
+        self._search_cache.move_to_end(key)
+        while len(self._search_cache) > SEARCH_CACHE_SIZE:
+            self._search_cache.popitem(last=False)
+
+    async def _acquire_rate_slot(
+        self,
+        bucket: str,
+        *,
+        min_interval_ms: int,
+        max_rpm: int,
+        jitter_ms: int = 300,
+    ) -> bool:
+        """Enforce global cross-user inter-request human pacing and sliding-window RPM budget."""
+        lock = self._rate_locks[bucket]
+        t_enter = time.monotonic()
+        try:
+            await asyncio.wait_for(lock.acquire(), timeout=MAX_QUEUE_WAIT_SECONDS)
+        except asyncio.TimeoutError:
+            self._stats["throttled_requests"] += 1
+            return False
+
+        try:
+            now = time.monotonic()
+            win = self._rate_windows[bucket]
+            while win and now - win[0] > 60.0:
+                win.popleft()
+            if len(win) >= max_rpm:
+                self._stats["throttled_requests"] += 1
+                return False
+
+            last_ts = self._rate_last_ts.get(bucket, 0.0)
+            gap_s = (min_interval_ms + random.randint(0, max(0, jitter_ms))) / 1000.0
+            wait_s = (last_ts + gap_s) - now
+            if wait_s > 0:
+                if (now - t_enter) + wait_s > MAX_QUEUE_WAIT_SECONDS:
+                    self._stats["throttled_requests"] += 1
+                    return False
+                await asyncio.sleep(wait_s)
+                now = time.monotonic()
+                while win and now - win[0] > 60.0:
+                    win.popleft()
+                if len(win) >= max_rpm:
+                    self._stats["throttled_requests"] += 1
+                    return False
+
+            self._rate_last_ts[bucket] = now
+            win.append(now)
+            return True
+        finally:
+            lock.release()
+
     async def _scrape_google_once(
         self,
         ctx: t.Any,
@@ -746,12 +1072,30 @@ class BrowserWorker:
         safesearch: int,
         lang: str,
         route_name: str,
+        category: str = "general",
     ) -> dict[str, t.Any]:
+        is_videos = category == "videos"
+        if not await self._acquire_rate_slot(
+            "google",
+            min_interval_ms=GOOGLE_MIN_INTERVAL_MS,
+            max_rpm=GOOGLE_MAX_RPM,
+        ):
+            return {
+                "engine": "google",
+                "status": "throttled",
+                "route": route_name,
+                "elapsed_ms": 0.0,
+                "error": "rate budget exceeded",
+                "results": [],
+            }
+
         t0 = time.monotonic()
         hl = "en"
         if lang and lang not in ("all", "auto"):
             hl = lang.split("-")[0].lower()[:5] or "en"
         params: dict[str, str] = {"q": query, "hl": hl, "num": "10"}
+        if is_videos:
+            params["udm"] = "7"
         if pageno > 1:
             params["start"] = str((pageno - 1) * 10)
         tbs_map = {"day": "qdr:d", "week": "qdr:w", "month": "qdr:m", "year": "qdr:y"}
@@ -794,7 +1138,7 @@ class BrowserWorker:
                         timeout=3800,
                     )
 
-                raw = await page.evaluate(GOOGLE_EXTRACT_JS)
+                raw = await page.evaluate(GOOGLE_VIDEO_EXTRACT_JS if is_videos else GOOGLE_EXTRACT_JS)
             finally:
                 with contextlib.suppress(Exception):
                     await page.close()
@@ -817,7 +1161,8 @@ class BrowserWorker:
                 continue
             cloaked = _is_google_cloaked(raw_u)
             title = str(item.get("title") or "").strip()
-            snippet, published = _split_snippet_date(str(item.get("snippet") or ""))
+            snippet, split_pub = _split_snippet_date(str(item.get("snippet") or ""))
+            published = str(item.get("published") or "").strip() or split_pub
             display_url = _build_display_url(
                 raw_url=raw_u,
                 cloaked=cloaked,
@@ -825,17 +1170,25 @@ class BrowserWorker:
                 site_name=str(item.get("site_name") or ""),
                 title=title,
             )
-            results.append(
-                {
-                    "title": title,
-                    "url": raw_u,
-                    "display_url": display_url,
-                    "content": snippet,
-                    "published": published,
-                    "cloaked": cloaked,
-                    "route": route_name,
-                }
-            )
+            entry: dict[str, t.Any] = {
+                "title": title,
+                "url": raw_u,
+                "display_url": display_url,
+                "content": snippet,
+                "published": published,
+                "cloaked": cloaked,
+                "route": route_name,
+            }
+            if is_videos:
+                thumb, iframe_src = _enrich_video_media(
+                    raw_u if not cloaked else display_url,
+                    str(item.get("thumbnail") or ""),
+                )
+                entry["thumbnail"] = thumb
+                entry["iframe_src"] = iframe_src
+                entry["length"] = str(item.get("length") or "").strip()
+                entry["author"] = str(item.get("author") or "").strip()
+            results.append(entry)
 
         if not results and not raw.get("noResults"):
             return {
@@ -864,7 +1217,7 @@ class BrowserWorker:
                 await btn.wait_for(state="visible", timeout=5000)
                 await btn.click()
                 await page.wait_for_selector(
-                    'div.snippet[data-type="web"], [data-type="web"], #results',
+                    'div.snippet[data-type="web"], div.snippet[data-type="videos"], [data-type="web"], #results',
                     state="attached",
                     timeout=14000,
                 )
@@ -884,7 +1237,24 @@ class BrowserWorker:
         time_range: str,
         safesearch: int,
         route_name: str,
+        category: str = "general",
+        enforce_rate: bool = True,
     ) -> dict[str, t.Any]:
+        is_videos = category == "videos"
+        if enforce_rate and not await self._acquire_rate_slot(
+            "brave",
+            min_interval_ms=BRAVE_MIN_INTERVAL_MS,
+            max_rpm=BRAVE_MAX_RPM,
+        ):
+            return {
+                "engine": "brave",
+                "status": "throttled",
+                "route": route_name,
+                "elapsed_ms": 0.0,
+                "error": "rate budget exceeded",
+                "results": [],
+            }
+
         t0 = time.monotonic()
         safe_val = "strict" if safesearch >= 2 else ("moderate" if safesearch == 1 else "off")
         with contextlib.suppress(Exception):
@@ -892,14 +1262,24 @@ class BrowserWorker:
                 [{"name": "safesearch", "value": safe_val, "domain": "search.brave.com", "path": "/"}]
             )
 
-        params: dict[str, str] = {"q": query, "source": "web"}
+        params: dict[str, str] = {"q": query}
+        if not is_videos:
+            params["source"] = "web"
         if pageno > 1:
             params["offset"] = str(pageno - 1)
         tf_map = {"day": "pd", "week": "pw", "month": "pm", "year": "py"}
         if time_range in tf_map:
             params["tf"] = tf_map[time_range]
 
-        target_url = f"https://search.brave.com/search?{urlencode(params)}"
+        endpoint = "videos" if is_videos else "search"
+        target_url = f"https://search.brave.com/{endpoint}?{urlencode(params)}"
+        wait_sel = (
+            'div.snippet[data-type="videos"], div.snippet, #pow-captcha, #results'
+            if is_videos
+            else 'div.snippet[data-type="web"], [data-type="web"], #pow-captcha, #results'
+        )
+        extract_js = BRAVE_VIDEO_EXTRACT_JS if is_videos else BRAVE_EXTRACT_JS
+
         async with self._page_sem:
             page = await ctx.new_page()
             try:
@@ -928,16 +1308,16 @@ class BrowserWorker:
 
                 with contextlib.suppress(Exception):
                     await page.wait_for_selector(
-                        'div.snippet[data-type="web"], [data-type="web"], #pow-captcha, #results',
+                        wait_sel,
                         state="attached",
                         timeout=3800,
                     )
 
-                raw = await page.evaluate(BRAVE_EXTRACT_JS)
+                raw = await page.evaluate(extract_js)
                 if raw.get("hasCaptcha"):
                     solved = await self._solve_brave_pow(page)
                     if solved:
-                        raw = await page.evaluate(BRAVE_EXTRACT_JS)
+                        raw = await page.evaluate(extract_js)
             finally:
                 with contextlib.suppress(Exception):
                     await page.close()
@@ -962,7 +1342,8 @@ class BrowserWorker:
                 raw_u = urljoin("https://search.brave.com", raw_u)
             cloaked = _is_brave_cloaked(raw_u)
             title = str(item.get("title") or "").strip()
-            snippet, published = _split_snippet_date(str(item.get("snippet") or ""))
+            snippet, split_pub = _split_snippet_date(str(item.get("snippet") or ""))
+            published = str(item.get("published") or "").strip() or split_pub
             display_url = _build_display_url(
                 raw_url=raw_u,
                 cloaked=cloaked,
@@ -970,17 +1351,25 @@ class BrowserWorker:
                 site_name=str(item.get("site_name") or ""),
                 title=title,
             )
-            results.append(
-                {
-                    "title": title,
-                    "url": raw_u,
-                    "display_url": display_url,
-                    "content": snippet,
-                    "published": published,
-                    "cloaked": cloaked,
-                    "route": route_name,
-                }
-            )
+            entry = {
+                "title": title,
+                "url": raw_u,
+                "display_url": display_url,
+                "content": snippet,
+                "published": published,
+                "cloaked": cloaked,
+                "route": route_name,
+            }
+            if is_videos:
+                thumb, iframe_src = _enrich_video_media(
+                    raw_u if not cloaked else display_url,
+                    str(item.get("thumbnail") or ""),
+                )
+                entry["thumbnail"] = thumb
+                entry["iframe_src"] = iframe_src
+                entry["length"] = str(item.get("length") or "").strip()
+                entry["author"] = str(item.get("author") or "").strip()
+            results.append(entry)
 
         if not results and not raw.get("noResults"):
             return {
@@ -1010,9 +1399,11 @@ class BrowserWorker:
         time_range: str,
         safesearch: int,
         lang: str,
+        category: str = "general",
     ) -> dict[str, t.Any]:
+        cd_key = f"{engine}_videos" if category == "videos" else engine
         now = time.monotonic()
-        direct_in_cooldown = now < self._direct_cooldown_until.get(engine, 0.0)
+        direct_in_cooldown = now < self._direct_cooldown_until.get(cd_key, 0.0)
 
         async def _call(ctx: t.Any, route_name: str) -> dict[str, t.Any]:
             if engine == "google":
@@ -1024,6 +1415,7 @@ class BrowserWorker:
                     safesearch=safesearch,
                     lang=lang,
                     route_name=route_name,
+                    category=category,
                 )
             return await self._scrape_brave_once(
                 ctx,
@@ -1032,6 +1424,7 @@ class BrowserWorker:
                 time_range=time_range,
                 safesearch=safesearch,
                 route_name=route_name,
+                category=category,
             )
 
         # 1. Try VPS Direct first unless Direct is currently in post-CAPTCHA cooldown
@@ -1041,26 +1434,28 @@ class BrowserWorker:
                 direct_ctx = await self._ensure_direct_context()
                 self._direct_searches += 1
                 res = await _call(direct_ctx, "direct")
-                if res["status"] == "ok":
-                    self._stats["direct_hits"] += 1
-                    self._direct_strikes[engine] = 0
-                    self._engine_last_route[engine] = "direct"
-                    self._engine_last_error[engine] = ""
+                if res["status"] in ("ok", "throttled"):
+                    if res["status"] == "ok":
+                        self._stats["direct_hits"] += 1
+                        self._direct_strikes[cd_key] = 0
+                        if category == "general":
+                            self._engine_last_route[engine] = "direct"
+                            self._engine_last_error[engine] = ""
                     return res
                 if res["status"] == "blocked":
-                    strikes = self._direct_strikes.get(engine, 0) + 1
-                    self._direct_strikes[engine] = strikes
+                    strikes = self._direct_strikes.get(cd_key, 0) + 1
+                    self._direct_strikes[cd_key] = strikes
                     cd_sec = min(DIRECT_MAX_COOLDOWN_SECONDS, DIRECT_COOLDOWN_SECONDS * (2 ** (strikes - 1)))
                     log.warning(
                         "Engine %s challenged on direct (%s); cooling down direct for %.0fs (strike %d).",
-                        engine,
+                        cd_key,
                         res.get("error"),
                         cd_sec,
                         strikes,
                     )
-                    self._direct_cooldown_until[engine] = time.monotonic() + cd_sec
+                    self._direct_cooldown_until[cd_key] = time.monotonic() + cd_sec
             except Exception as exc:
-                log.warning("Engine %s direct error: %s", engine, exc)
+                log.warning("Engine %s direct error: %s", cd_key, exc)
                 with contextlib.suppress(Exception):
                     await self._close_direct()
                 res = {
@@ -1079,14 +1474,16 @@ class BrowserWorker:
                 if proxy_ctx is not None:
                     self._proxy_searches += 1
                     proxy_res = await _call(proxy_ctx, "proxy")
-                    if proxy_res["status"] == "ok":
-                        self._stats["proxy_fallbacks"] += 1
-                        self._engine_last_route[engine] = "proxy"
-                        self._engine_last_error[engine] = ""
+                    if proxy_res["status"] in ("ok", "throttled"):
+                        if proxy_res["status"] == "ok":
+                            self._stats["proxy_fallbacks"] += 1
+                            if category == "general":
+                                self._engine_last_route[engine] = "proxy"
+                                self._engine_last_error[engine] = ""
                         return proxy_res
                     res = proxy_res
             except Exception as exc:
-                log.warning("Engine %s proxy fallback error: %s", engine, exc)
+                log.warning("Engine %s proxy fallback error: %s", cd_key, exc)
                 with contextlib.suppress(Exception):
                     await self._close_proxy()
 
@@ -1097,10 +1494,11 @@ class BrowserWorker:
                 self._direct_searches += 1
                 res = await _call(direct_ctx, "direct")
                 if res["status"] == "ok":
-                    self._direct_cooldown_until[engine] = 0.0
-                    self._direct_strikes[engine] = 0
-                    self._engine_last_route[engine] = "direct"
-                    self._engine_last_error[engine] = ""
+                    self._direct_cooldown_until[cd_key] = 0.0
+                    self._direct_strikes[cd_key] = 0
+                    if category == "general":
+                        self._engine_last_route[engine] = "direct"
+                        self._engine_last_error[engine] = ""
                     return res
             except Exception as exc:
                 res = {
@@ -1120,8 +1518,9 @@ class BrowserWorker:
             "error": "unavailable",
             "results": [],
         }
-        self._engine_last_route[engine] = final.get("route", "none")
-        self._engine_last_error[engine] = str(final.get("error") or "")
+        if category == "general":
+            self._engine_last_route[engine] = final.get("route", "none")
+            self._engine_last_error[engine] = str(final.get("error") or "")
         return final
 
     async def search(
@@ -1133,12 +1532,32 @@ class BrowserWorker:
         time_range: str = "",
         safesearch: int = 0,
         lang: str = "all",
+        category: str = "general",
     ) -> dict[str, t.Any]:
+        cat = "videos" if category == "videos" else "general"
         wanted = [e for e in engines if e in ("google", "brave")]
         if not wanted:
             wanted = ["google", "brave"]
 
         self._stats["searches_total"] += 1
+        norm_q = re.sub(r"\s+", " ", query.strip().lower())
+        cache_key = (cat, tuple(wanted), norm_q, int(pageno), time_range, int(safesearch), lang.lower())
+
+        cached = self._search_cache_get(cache_key)
+        if cached is not None:
+            self._stats["search_cache_hits"] += 1
+            return {**cached, "cached": True}
+
+        inflight = self._inflight_searches.get(cache_key)
+        if inflight is not None:
+            self._stats["coalesced_hits"] += 1
+            shared = await asyncio.shield(inflight)
+            return {**shared, "coalesced": True}
+
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[dict[str, t.Any]] = loop.create_future()
+        self._inflight_searches[cache_key] = fut
+
         self._active_ops += 1
         t0 = time.monotonic()
         try:
@@ -1150,20 +1569,30 @@ class BrowserWorker:
                     time_range=time_range,
                     safesearch=safesearch,
                     lang=lang,
+                    category=cat,
                 )
                 for eng in wanted
             ]
             outcomes = await asyncio.gather(*tasks)
+            by_engine = {item["engine"]: item for item in outcomes}
+            any_ok = any(item["status"] == "ok" for item in outcomes)
+            out = {
+                "ok": any_ok,
+                "category": cat,
+                "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                "engines": by_engine,
+            }
+            if any_ok:
+                self._search_cache_put(cache_key, out)
+            fut.set_result(out)
+            return out
+        except Exception as exc:
+            if not fut.done():
+                fut.set_exception(exc)
+            raise
         finally:
+            self._inflight_searches.pop(cache_key, None)
             self._active_ops -= 1
-
-        by_engine = {item["engine"]: item for item in outcomes}
-        any_ok = any(item["status"] == "ok" for item in outcomes)
-        return {
-            "ok": any_ok,
-            "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
-            "engines": by_engine,
-        }
 
     async def _resolve_with_ctx(self, ctx: t.Any, engine: str, raw_url: str) -> str | None:
         if engine == "brave" or _is_brave_cloaked(raw_url):
@@ -1228,6 +1657,22 @@ class BrowserWorker:
         if _is_external_http_url(url):
             return url
 
+        is_brave = engine == "brave" or _is_brave_cloaked(url)
+        if not is_brave:
+            unwrapped = _unwrap_plain_google_redirect(url)
+            if _is_external_http_url(unwrapped):
+                self._cache_put(url, unwrapped)
+                return unwrapped
+
+        rate_bucket = "resolve_brave" if is_brave else "resolve_google"
+        if not await self._acquire_rate_slot(
+            rate_bucket,
+            min_interval_ms=RESOLVE_MIN_INTERVAL_MS,
+            max_rpm=RESOLVE_MAX_RPM,
+            jitter_ms=200,
+        ):
+            return None
+
         self._active_ops += 1
         try:
             ctx_order: list[t.Any] = []
@@ -1259,8 +1704,9 @@ class BrowserWorker:
             eng: max(0.0, round(until - now, 1))
             for eng, until in self._direct_cooldown_until.items()
         }
+        web_cooldowns = [cooldowns.get("google", 0.0), cooldowns.get("brave", 0.0)]
         active_route = "direct"
-        if all(v > 0 for v in cooldowns.values()):
+        if all(v > 0 for v in web_cooldowns):
             active_route = "proxy" if _PROXY_CONFIGURED else "cooldown"
         elif any(r == "proxy" for r in self._engine_last_route.values()):
             active_route = "mixed"
@@ -1273,6 +1719,7 @@ class BrowserWorker:
             "direct_cooldown_remaining_s": cooldowns,
             "rss_mb": _read_rss_mb(),
             "resolve_cache_size": len(self._resolve_cache),
+            "search_cache_size": len(self._search_cache),
             "stats": dict(self._stats),
         }
 
@@ -1316,6 +1763,7 @@ def create_app(worker: BrowserWorker | None = None) -> web.Application:
         time_range = str(payload.get("time_range") or "").strip().lower()
         safesearch = max(0, min(2, int(payload.get("safesearch") or 0)))
         lang = str(payload.get("lang") or "all").strip()
+        category = str(payload.get("category") or "general").strip().lower()
         result = await bw.search(
             query=query,
             engines=[str(e).lower() for e in engines],
@@ -1323,6 +1771,7 @@ def create_app(worker: BrowserWorker | None = None) -> web.Application:
             time_range=time_range,
             safesearch=safesearch,
             lang=lang,
+            category=category,
         )
         return web.json_response(result)
 

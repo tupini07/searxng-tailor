@@ -28,7 +28,8 @@
 
   <a class="tailor-vid-thumb-wrap" href="{{ result.url }}" {% if results_on_new_tab %}target="_blank" rel="noopener noreferrer"{% else %}rel="noreferrer"{% endif %}>
     {%- if result.thumbnail -%}
-    <img class="tailor-vid-thumb" src="{{ image_proxify(result.thumbnail) }}" alt="{{ clean_title_text|e }}" loading="lazy" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false;">
+    {%- set thumb_src = result.thumbnail if result.thumbnail.startswith('data:image/') else image_proxify(result.thumbnail) -%}
+    <img class="tailor-vid-thumb" src="{{ thumb_src }}" alt="{{ clean_title_text|e }}" loading="lazy" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false;">
     <span class="tailor-vid-thumb-fallback" hidden aria-hidden="true">
       <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="15" rx="3"/><polygon points="10,8.8 15.8,12 10,15.2" fill="currentColor" stroke="none"/></svg>
     </span>
