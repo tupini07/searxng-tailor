@@ -1869,6 +1869,7 @@
         if (vidDateEl) published = (vidDateEl.textContent || "").trim();
       }
       const favImg = el.querySelector(".favicon img, img.tailor-vid-fav");
+      const favAttr = favImg ? (favImg.getAttribute("src") || favImg.src || "").trim() : "";
       if (favImg && favImg.src) {
         favByUrl.set(linkEl.href, favImg.src);
       }
@@ -1879,6 +1880,7 @@
         domain: cardDom || normHost(linkEl.href),
         snippet,
         published,
+        favicon: favAttr,
       });
     });
     return { items, favByUrl };

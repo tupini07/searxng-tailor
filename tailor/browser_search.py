@@ -37,7 +37,7 @@ _FALLBACK_ENGINES_RAW = os.environ.get(
 )
 _SEARCH_TIMEOUT = max(3.0, float(os.environ.get("SEARXNG_TAILOR_BROWSER_TIMEOUT", "16.5")))
 _RESOLVE_TIMEOUT = max(2.0, float(os.environ.get("SEARXNG_TAILOR_GOTO_TIMEOUT", "6.0")))
-_GOTO_TTL_SECONDS = max(300, int(os.environ.get("SEARXNG_TAILOR_GOTO_TTL", "86400")))
+_GOTO_TTL_SECONDS = max(300, int(os.environ.get("SEARXNG_TAILOR_GOTO_TTL", str(7 * 86400))))
 
 BROWSER_ENGINES: tuple[str, ...] = tuple(
     e.strip().lower() for e in _BROWSER_ENGINES_RAW.split(",") if e.strip().lower() in ("google", "brave")
@@ -101,11 +101,12 @@ def sign_goto_token(
     engine: str,
     cloaked_url: str,
     display_url: str = "",
+    title: str = "",
     route: str = "direct",
     ttl_seconds: int = _GOTO_TTL_SECONDS,
     secret: str | None = None,
 ) -> str:
-    payload = {
+    payload: dict[str, t.Any] = {
         "v": 1,
         "e": str(engine or "").lower(),
         "u": str(cloaked_url or ""),
@@ -113,6 +114,9 @@ def sign_goto_token(
         "r": "proxy" if route == "proxy" else "direct",
         "exp": int(time.time()) + int(ttl_seconds),
     }
+    clean_title = str(title or "").strip()[:140]
+    if clean_title:
+        payload["q"] = clean_title
     raw_json = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     compressed = zlib.compress(raw_json, level=9)
     body_b64 = _b64u_encode(compressed)
@@ -162,6 +166,7 @@ def build_goto_path(
     engine: str,
     cloaked_url: str,
     display_url: str = "",
+    title: str = "",
     route: str = "direct",
     secret: str | None = None,
 ) -> str:
@@ -169,6 +174,7 @@ def build_goto_path(
         engine=engine,
         cloaked_url=cloaked_url,
         display_url=display_url,
+        title=title,
         route=route,
         secret=secret,
     )
@@ -288,6 +294,55 @@ def resolve_cloaked_url(
     return None
 
 
+def _slugify_title_hint(title: str, max_len: int = 48) -> str:
+    slug = _NON_ALNUM_RE.sub("-", (title or "").lower()).strip("-")
+    if len(slug) > max_len:
+        slug = slug[:max_len].rsplit("-", 1)[0] or slug[:max_len]
+    return slug or "result"
+
+
+def _looks_like_synthetic_display_url(display_url: str, title: str) -> bool:
+    if not display_url:
+        return False
+    parsed = urllib.parse.urlparse(display_url)
+    host = (parsed.hostname or "").lower()
+    segs = [s for s in (parsed.path or "").strip("/").split("/") if s]
+    if host.endswith("reddit.com") and "comments" not in segs:
+        return True
+    if title and segs:
+        if segs[-1].lower() == _slugify_title_hint(title):
+            return True
+    return False
+
+
+def resolve_goto_url(
+    raw_url: str,
+    *,
+    secret: str | None = None,
+    timeout: float = _RESOLVE_TIMEOUT,
+) -> str | None:
+    """Extract and resolve a /tailor/goto?t=... URL to its canonical destination URL."""
+    u = str(raw_url or "").strip()
+    if not u:
+        return None
+    parsed = urllib.parse.urlparse(u)
+    if parsed.path != "/tailor/goto" or not parsed.query:
+        return None
+    qs = urllib.parse.parse_qs(parsed.query)
+    tok_list = qs.get("t")
+    if not tok_list or not tok_list[0]:
+        return None
+    payload, status = verify_goto_token(tok_list[0].strip(), secret=secret)
+    if status == "invalid" or payload is None:
+        return None
+    return resolve_cloaked_url(
+        engine=str(payload.get("e") or ""),
+        cloaked_url=str(payload.get("u") or ""),
+        route=str(payload.get("r") or "direct"),
+        timeout=timeout,
+    )
+
+
 def handle_goto_request() -> "flask.Response":
     token = str(flask.request.args.get("t") or "").strip()
     payload, status = verify_goto_token(token)
@@ -295,13 +350,7 @@ def handle_goto_request() -> "flask.Response":
         return flask.Response("Invalid or tampered redirect link.", status=400, mimetype="text/plain")
 
     display_fallback = str(payload.get("d") or "").strip()
-    if status == "expired":
-        if _is_safe_redirect_destination(display_fallback):
-            resp = flask.redirect(display_fallback, code=302)
-            resp.headers["Referrer-Policy"] = "no-referrer"
-            resp.headers["Cache-Control"] = "no-store"
-            return resp
-        return flask.Response("Search result link expired; please repeat your search.", status=410, mimetype="text/plain")
+    title_hint = str(payload.get("q") or "").strip()
 
     resolved = resolve_cloaked_url(
         engine=str(payload.get("e") or ""),
@@ -309,10 +358,26 @@ def handle_goto_request() -> "flask.Response":
         route=str(payload.get("r") or "direct"),
     )
     target = resolved if (resolved and _is_safe_redirect_destination(resolved)) else ""
-    if not target and _is_safe_redirect_destination(display_fallback):
-        target = display_fallback
     if not target:
-        return flask.Response("Unable to resolve destination URL.", status=502, mimetype="text/plain")
+        if _is_safe_redirect_destination(display_fallback) and not _looks_like_synthetic_display_url(
+            display_fallback, title_hint
+        ):
+            target = display_fallback
+        elif title_hint:
+            host = _norm_host(display_fallback) if _is_safe_redirect_destination(display_fallback) else ""
+            re_q = f"site:{host} {title_hint}" if host else title_hint
+            target = f"/search?{urllib.parse.urlencode({'q': re_q})}"
+        elif _is_safe_redirect_destination(display_fallback):
+            target = display_fallback
+
+    if not target:
+        code = 410 if status == "expired" else 502
+        msg = (
+            "Search result link expired; please repeat your search."
+            if status == "expired"
+            else "Unable to resolve destination URL."
+        )
+        return flask.Response(msg, status=code, mimetype="text/plain")
 
     resp = flask.redirect(target, code=302)
     resp.headers["Referrer-Policy"] = "no-referrer"
@@ -691,5 +756,6 @@ def on_post_search(request: t.Any, search: t.Any) -> None:
             engine=cinfo["engine"],
             cloaked_url=cinfo["url"],
             display_url=cur_url if _norm_host(cur_url) != "web.search.local" else "",
+            title=cur_title,
             route=cinfo["route"],
         )

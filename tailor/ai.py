@@ -430,7 +430,12 @@ def _sanitize_sources(raw_results: t.Any, limit: int) -> list[dict[str, str]]:
             continue
         url = str(item.get("url") or "").strip()
         title = str(item.get("title") or "").strip()
-        if not url.startswith(("http://", "https://", "/tailor/goto?")) or not title or url in seen_urls:
+        if not url.startswith(("http://", "https://", "/tailor/goto?")) or not title:
+            continue
+        parsed_u = urlparse(url)
+        if parsed_u.path == "/tailor/goto" and parsed_u.query:
+            url = f"/tailor/goto?{parsed_u.query}"
+        if url in seen_urls:
             continue
         seen_urls.add(url)
         explicit_dom = str(item.get("domain") or "").strip().lower()
@@ -439,18 +444,23 @@ def _sanitize_sources(raw_results: t.Any, limit: int) -> list[dict[str, str]]:
         if explicit_dom and re.match(r"^[a-z0-9.-]{2,120}$", explicit_dom):
             domain = explicit_dom
         else:
-            domain = (urlparse(url).hostname or "").lower()
+            domain = (parsed_u.hostname or "").lower()
             if domain.startswith("www."):
                 domain = domain[4:]
-        out.append(
-            {
-                "title": title[:220],
-                "url": url[:2048],
-                "domain": domain[:120],
-                "snippet": str(item.get("snippet") or "").strip()[:600],
-                "published": str(item.get("published") or "").strip()[:64],
-            }
-        )
+        entry: dict[str, str] = {
+            "title": title[:220],
+            "url": url[:2048],
+            "domain": domain[:120],
+            "snippet": str(item.get("snippet") or "").strip()[:600],
+            "published": str(item.get("published") or "").strip()[:64],
+        }
+        disp = str(item.get("display_url") or "").strip()
+        if disp.startswith(("http://", "https://")) and "/tailor/goto?" not in disp:
+            entry["display_url"] = disp[:500]
+        fav = str(item.get("favicon") or "").strip()
+        if fav.startswith(("/favicon_proxy?", "data:image/")) and len(fav) <= 2048:
+            entry["favicon"] = fav
+        out.append(entry)
         if len(out) >= limit:
             break
     return out

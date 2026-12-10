@@ -360,12 +360,162 @@ class BrowserSearchTests(unittest.TestCase):
                 limit=8,
             )
             self.assertEqual(len(sources), 2)
+            self.assertEqual(sources[0]["url"], "/tailor/goto?t=abc123")
             self.assertEqual(sources[0]["domain"], "chess.com")
             self.assertEqual(sources[1]["domain"], "runelite.net")
             msgs = tai._build_messages("osrs runelite chess", sources)
             self.assertIn("URL: https://chess.com/", msgs[1]["content"])
             self.assertIn("URL: https://runelite.net/", msgs[1]["content"])
             self.assertNotIn("/tailor/goto?", msgs[1]["content"])
+
+    def test_synthetic_display_url_detection_and_resolve_goto_url(self) -> None:
+        bs = _load_browser_search()
+        # Reddit subreddit breadcrumb without /comments/ is synthetic
+        self.assertTrue(
+            bs._looks_like_synthetic_display_url(
+                "https://www.reddit.com/r/baduk/custom-themes-and-stones-on-ogs",
+                "Custom Themes and Stones on OGS?",
+            )
+        )
+        # Real path that does not match slugified title is NOT synthetic
+        self.assertFalse(
+            bs._looks_like_synthetic_display_url(
+                "https://go.dev/doc/install",
+                "Download and install - The Go Programming Language",
+            )
+        )
+
+        goto_path = bs.build_goto_path(
+            engine="google",
+            cloaked_url="https://www.google.com/goto?url=CAES_TEST",
+            display_url="https://forums.example.org/t/themes",
+            title="Board Themes",
+            secret="test-secret-xyz",
+        )
+        with mock.patch.object(
+            bs,
+            "resolve_cloaked_url",
+            return_value="https://forums.example.org/t/board-themes/991",
+        ) as mock_res:
+            real = bs.resolve_goto_url(goto_path, secret="test-secret-xyz")
+            self.assertEqual(real, "https://forums.example.org/t/board-themes/991")
+            mock_res.assert_called_once()
+
+    def test_assistant_llm_history_and_saved_message_uncloaking(self) -> None:
+        import json
+        import sqlite3
+        import tempfile
+
+        bs = _load_browser_search()
+        fake_flask = types.ModuleType("flask")
+        fake_babel = types.ModuleType("flask_babel")
+        fake_babel.gettext = lambda s: s
+        fake_searx = types.ModuleType("searx")
+        fake_plugins = types.ModuleType("searx.plugins")
+        fake_plugins.Plugin = object
+        fake_plugins.PluginInfo = object
+        fake_tailor_pkg = types.ModuleType("searx.plugins.tailor")
+
+        with tempfile.NamedTemporaryFile(suffix=".db") as tmp_db:
+            with mock.patch.dict(
+                os.environ,
+                {"SEARXNG_TAILOR_ACCOUNTS_DB": tmp_db.name},
+                clear=False,
+            ), mock.patch.dict(
+                sys.modules,
+                {
+                    "flask": fake_flask,
+                    "flask_babel": fake_babel,
+                    "searx": fake_searx,
+                    "searx.plugins": fake_plugins,
+                    "searx.plugins.tailor": fake_tailor_pkg,
+                },
+            ):
+                import tailor.ai as tai
+
+                importlib.reload(tai)
+                fake_tailor_pkg.ai = tai
+                fake_tailor_pkg.browser_search = bs
+                import tailor.assistant as tasst
+
+                importlib.reload(tasst)
+                tasst._ensure_assistant_db()
+
+                goto_1 = bs.build_goto_path(
+                    engine="google",
+                    cloaked_url="https://www.google.com/goto?url=CAES_ONE",
+                    display_url="https://www.reddit.com/r/2007scape/osrs-chess",
+                    title="OSRS Chess Plugin",
+                )
+                goto_2 = bs.build_goto_path(
+                    engine="brave",
+                    cloaked_url="https://search.brave.com/go/v1#TOK_TWO",
+                    display_url="https://runelite.net/plugin-hub/show/chess",
+                    title="Chess - RuneLite",
+                )
+                goto_uncited = bs.build_goto_path(
+                    engine="google",
+                    cloaked_url="https://www.google.com/goto?url=CAES_THREE",
+                    display_url="https://example.org/other",
+                    title="Other Post",
+                )
+
+                sources = [
+                    {"title": "OSRS Chess Plugin", "url": goto_1, "display_url": "https://www.reddit.com/r/2007scape/osrs-chess", "domain": "reddit.com"},
+                    {"title": "Chess - RuneLite", "url": goto_2, "domain": "runelite.net"},
+                    {"title": "Other Post", "url": goto_uncited, "domain": "example.org"},
+                ]
+                history = [
+                    {"role": "user", "content": "Tell me about OSRS chess", "meta": {}},
+                    {"role": "assistant", "content": "See the thread [1] and plugin hub [2].", "meta": {"sources": sources}},
+                    {"role": "user", "content": "How do I install it?", "meta": {}},
+                ]
+                llm_msgs = tasst._build_assistant_llm_messages(history, web_search_enabled=True)
+                asst_hist_text = llm_msgs[2]["content"]
+                self.assertNotIn("/tailor/goto?", asst_hist_text)
+                self.assertIn("https://www.reddit.com/r/2007scape/osrs-chess", asst_hist_text)
+                self.assertIn("https://runelite.net/", asst_hist_text)
+
+                # Persist message and verify only cited [1] and [2] are uncloaked into permanent URLs
+                with sqlite3.connect(tmp_db.name) as conn:
+                    conn.execute(
+                        "INSERT INTO assistant_threads (id, owner_key, title, model, web_search, created_at, updated_at) VALUES ('t1', 'u1', 'Chat', 'm', 1, 1, 1)"
+                    )
+                    meta_init = {
+                        "sources": sources,
+                        "steps": [{"type": "search", "query": "osrs chess", "results": [{**s, "cite_index": i + 1} for i, s in enumerate(sources)]}],
+                    }
+                    cur = conn.execute(
+                        "INSERT INTO assistant_messages (thread_id, role, content, model, meta_json, created_at) VALUES ('t1', 'assistant', ?, 'm', ?, 1)",
+                        ("See [1] and [2].", json.dumps(meta_init)),
+                    )
+                    msg_id = int(cur.lastrowid)
+
+                resolved_targets = {
+                    goto_1: "https://www.reddit.com/r/2007scape/comments/1abcde/osrs_chess_plugin/",
+                    goto_2: "https://runelite.net/plugin-hub/show/chess",
+                }
+                with mock.patch.object(bs, "resolve_goto_url", side_effect=lambda u: resolved_targets.get(u)) as mock_rg:
+                    count = tasst._uncloak_message_sources_sync(
+                        msg_id,
+                        "See [1] and [2].",
+                        sources,
+                        pause_seconds=0.0,
+                    )
+                    self.assertEqual(count, 2)
+                    # Uncited 3rd link was NOT resolved
+                    self.assertEqual(mock_rg.call_count, 2)
+
+                with sqlite3.connect(tmp_db.name) as conn:
+                    saved_meta = json.loads(
+                        conn.execute("SELECT meta_json FROM assistant_messages WHERE id = ?", (msg_id,)).fetchone()[0]
+                    )
+                self.assertEqual(
+                    saved_meta["sources"][0]["url"],
+                    "https://www.reddit.com/r/2007scape/comments/1abcde/osrs_chess_plugin/",
+                )
+                self.assertEqual(saved_meta["sources"][1]["url"], "https://runelite.net/plugin-hub/show/chess")
+                self.assertEqual(saved_meta["sources"][2]["url"], goto_uncited)
 
 
 if __name__ == "__main__":
