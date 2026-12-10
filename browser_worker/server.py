@@ -30,7 +30,8 @@ PORT = int(os.environ.get("BROWSER_WORKER_PORT", "8091"))
 WORKER_SECRET = os.environ.get("BROWSER_WORKER_SECRET", "").strip()
 OUTBOUND_PROXY = os.environ.get("OUTBOUND_PROXY", "").strip()
 
-DIRECT_COOLDOWN_SECONDS = max(15.0, float(os.environ.get("DIRECT_COOLDOWN_SECONDS", "180")))
+DIRECT_COOLDOWN_SECONDS = max(60.0, float(os.environ.get("DIRECT_COOLDOWN_SECONDS", "900")))
+DIRECT_MAX_COOLDOWN_SECONDS = max(DIRECT_COOLDOWN_SECONDS, float(os.environ.get("DIRECT_MAX_COOLDOWN_SECONDS", "3600")))
 PROXY_IDLE_CLOSE_SECONDS = max(60.0, float(os.environ.get("PROXY_IDLE_CLOSE_SECONDS", "300")))
 CONTEXT_MAX_SEARCHES = max(10, int(os.environ.get("CONTEXT_MAX_SEARCHES", "50")))
 BROWSER_MAX_RSS_MB = max(512, int(os.environ.get("BROWSER_MAX_RSS_MB", "950")))
@@ -106,7 +107,21 @@ _DOMAIN_LIKE_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]
 
 
 def _read_rss_mb() -> float:
-    """Return total RSS (in MiB) of this worker process and its child Firefox processes."""
+    """Return resident memory (in MiB), preferring cgroup v2 anonymous memory inside containers."""
+    try:
+        with open("/sys/fs/cgroup/memory.stat", "r", encoding="utf-8", errors="replace") as cf:
+            anon_bytes = 0
+            sock_bytes = 0
+            for line in cf:
+                if line.startswith("anon "):
+                    anon_bytes = int(line.split()[1])
+                elif line.startswith("sock "):
+                    sock_bytes = int(line.split()[1])
+            if anon_bytes > 0:
+                return round((anon_bytes + sock_bytes) / (1024.0 * 1024.0), 1)
+    except (OSError, ValueError, IndexError):
+        pass
+
     total_kb = 0
     my_pid = os.getpid()
     try:
@@ -488,6 +503,7 @@ class BrowserWorker:
         self._active_ops = 0
 
         self._direct_cooldown_until: dict[str, float] = {"google": 0.0, "brave": 0.0}
+        self._direct_strikes: dict[str, int] = {"google": 0, "brave": 0}
         self._engine_last_route: dict[str, str] = {"google": "direct", "brave": "direct"}
         self._engine_last_error: dict[str, str] = {"google": "", "brave": ""}
         self._resolve_cache: OrderedDict[str, str] = OrderedDict()
@@ -663,10 +679,11 @@ class BrowserWorker:
                 if self._active_ops > 0:
                     continue
                 if (
-                    self._proxy_ctx is not None
+                    self._proxy_browser is not None
+                    and not self._proxy_ctx_shared_browser
                     and time.monotonic() - self._proxy_last_used > PROXY_IDLE_CLOSE_SECONDS
                 ):
-                    log.info("Closing idle proxy context/browser to reclaim memory.")
+                    log.info("Closing idle dedicated proxy browser to reclaim memory.")
                     await self._close_proxy()
 
                 rss_mb = _read_rss_mb()
@@ -964,17 +981,22 @@ class BrowserWorker:
                 res = await _call(direct_ctx, "direct")
                 if res["status"] == "ok":
                     self._stats["direct_hits"] += 1
+                    self._direct_strikes[engine] = 0
                     self._engine_last_route[engine] = "direct"
                     self._engine_last_error[engine] = ""
                     return res
                 if res["status"] == "blocked":
+                    strikes = self._direct_strikes.get(engine, 0) + 1
+                    self._direct_strikes[engine] = strikes
+                    cd_sec = min(DIRECT_MAX_COOLDOWN_SECONDS, DIRECT_COOLDOWN_SECONDS * (2 ** (strikes - 1)))
                     log.warning(
-                        "Engine %s challenged on direct (%s); cooling down direct for %.0fs.",
+                        "Engine %s challenged on direct (%s); cooling down direct for %.0fs (strike %d).",
                         engine,
                         res.get("error"),
-                        DIRECT_COOLDOWN_SECONDS,
+                        cd_sec,
+                        strikes,
                     )
-                    self._direct_cooldown_until[engine] = time.monotonic() + DIRECT_COOLDOWN_SECONDS
+                    self._direct_cooldown_until[engine] = time.monotonic() + cd_sec
             except Exception as exc:
                 log.warning("Engine %s direct error: %s", engine, exc)
                 with contextlib.suppress(Exception):
@@ -1014,6 +1036,7 @@ class BrowserWorker:
                 res = await _call(direct_ctx, "direct")
                 if res["status"] == "ok":
                     self._direct_cooldown_until[engine] = 0.0
+                    self._direct_strikes[engine] = 0
                     self._engine_last_route[engine] = "direct"
                     self._engine_last_error[engine] = ""
                     return res
