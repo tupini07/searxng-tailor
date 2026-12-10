@@ -108,16 +108,20 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((k) => k.startsWith("tailor-pwa-") && k !== CACHE_NAME)
-            .map((k) => caches.delete(k))
-        )
-      )
-      .then(() => self.clients.claim())
+    Promise.all([
+      self.registration.navigationPreload
+        ? self.registration.navigationPreload.enable().catch(() => {})
+        : Promise.resolve(),
+      caches
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((k) => k.startsWith("tailor-pwa-") && k !== CACHE_NAME)
+              .map((k) => caches.delete(k))
+          )
+        ),
+    ]).then(() => self.clients.claim())
   );
 });
 
@@ -143,16 +147,21 @@ self.addEventListener("fetch", (event) => {
 
   if (req.mode === "navigate") {
     event.respondWith(
-      fetch(req).catch(
-        () =>
-          new Response(OFFLINE_HTML, {
+      (async () => {
+        try {
+          const preload = await event.preloadResponse;
+          if (preload) return preload;
+          return await fetch(req);
+        } catch (_) {
+          return new Response(OFFLINE_HTML, {
             status: 503,
             headers: {
               "Content-Type": "text/html; charset=utf-8",
               "Cache-Control": "no-store",
             },
-          })
-      )
+          });
+        }
+      })()
     );
     return;
   }
