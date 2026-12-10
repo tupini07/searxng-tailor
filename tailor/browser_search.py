@@ -35,7 +35,7 @@ _FALLBACK_ENGINES_RAW = os.environ.get(
     "SEARXNG_TAILOR_BROWSER_FALLBACK_ENGINES",
     "duckduckgo,yahoo,google cse,bing,qwant,startpage",
 )
-_SEARCH_TIMEOUT = max(3.0, float(os.environ.get("SEARXNG_TAILOR_BROWSER_TIMEOUT", "12.0")))
+_SEARCH_TIMEOUT = max(3.0, float(os.environ.get("SEARXNG_TAILOR_BROWSER_TIMEOUT", "16.5")))
 _RESOLVE_TIMEOUT = max(2.0, float(os.environ.get("SEARXNG_TAILOR_GOTO_TIMEOUT", "6.0")))
 _GOTO_TTL_SECONDS = max(300, int(os.environ.get("SEARXNG_TAILOR_GOTO_TTL", "86400")))
 

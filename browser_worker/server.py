@@ -48,7 +48,6 @@ BLOCK_URL_SUBSTRINGS = (
     "googletagmanager.com",
     "play.google.com/log",
     "gstatic.com/og/",
-    "/api/metrics/",
 )
 
 GOOGLE_CONSENT_COOKIE = {
@@ -469,6 +468,7 @@ BRAVE_EXTRACT_JS = r"""
   const hasCaptcha = Boolean(
     document.querySelector("#pow-captcha, form[action*='captcha']") ||
     titleText.toLowerCase().includes("captcha") ||
+    bodyText.includes("Verifying you're not a bot") ||
     bodyText.includes("Please confirm you're not a robot") ||
     bodyText.includes("Too Many Requests")
   );
@@ -499,6 +499,7 @@ class BrowserWorker:
 
         self._init_lock = asyncio.Lock()
         self._proxy_lock = asyncio.Lock()
+        self._brave_pow_lock = asyncio.Lock()
         self._page_sem = asyncio.Semaphore(MAX_CONCURRENT_PAGES)
         self._active_ops = 0
 
@@ -511,6 +512,7 @@ class BrowserWorker:
             "searches_total": 0,
             "direct_hits": 0,
             "proxy_fallbacks": 0,
+            "pow_solves": 0,
             "resolves_total": 0,
             "resolve_cache_hits": 0,
             "context_recycles": 0,
@@ -518,10 +520,12 @@ class BrowserWorker:
             "started_at": round(time.time(), 1),
         }
         self._housekeeping_task: asyncio.Task[None] | None = None
+        self._warmup_task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         await self._ensure_direct_context()
         self._housekeeping_task = asyncio.create_task(self._housekeeping_loop())
+        self._warmup_task = asyncio.create_task(self._warmup_direct_session())
         log.info(
             "Camoufox browser worker ready on %s:%s (proxy_configured=%s, rss_mb=%s)",
             HOST,
@@ -531,12 +535,35 @@ class BrowserWorker:
         )
 
     async def close(self) -> None:
-        if self._housekeeping_task is not None:
-            self._housekeeping_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._housekeeping_task
+        for task in (self._warmup_task, self._housekeeping_task):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
         await self._close_proxy()
         await self._close_direct()
+
+    async def _warmup_direct_session(self) -> None:
+        """Pre-warm Brave PoW token in the background so user searches hit HTTP 200 immediately."""
+        await asyncio.sleep(0.5)
+        try:
+            ctx = await self._ensure_direct_context()
+            res = await self._scrape_brave_once(
+                ctx,
+                query="wikipedia",
+                pageno=1,
+                time_range="",
+                safesearch=0,
+                route_name="direct",
+            )
+            log.info(
+                "Background Brave warmup finished: status=%s results=%d elapsed_ms=%s",
+                res.get("status"),
+                len(res.get("results") or []),
+                res.get("elapsed_ms"),
+            )
+        except Exception as exc:
+            log.warning("Background Brave warmup skipped: %s", exc)
 
     async def _install_context_defaults(self, ctx: t.Any) -> None:
         await ctx.add_cookies([GOOGLE_CONSENT_COOKIE])
@@ -559,7 +586,7 @@ class BrowserWorker:
             if self._direct_browser is None:
                 from camoufox.async_api import AsyncCamoufox
 
-                cm = AsyncCamoufox(headless=True, i_know_what_im_doing=True)
+                cm = AsyncCamoufox(headless=True, humanize=True, i_know_what_im_doing=True)
                 self._direct_browser = await cm.__aenter__()
                 self._direct_cm = cm
                 self._direct_ctx = None
@@ -580,7 +607,7 @@ class BrowserWorker:
                 await self._install_context_defaults(ctx)
                 if saved_cookies:
                     with contextlib.suppress(Exception):
-                        await ctx.add_cookies(saved_cookies[:32])
+                        await ctx.add_cookies(saved_cookies[:64])
                 self._direct_ctx = ctx
                 self._direct_searches = 0
 
@@ -626,6 +653,7 @@ class BrowserWorker:
 
                 cm = AsyncCamoufox(
                     headless=True,
+                    humanize=True,
                     proxy={"server": _PLAYWRIGHT_PROXY_SERVER},
                     geoip=False,
                     i_know_what_im_doing=True,
@@ -828,6 +856,25 @@ class BrowserWorker:
             "results": results,
         }
 
+    async def _solve_brave_pow(self, page: t.Any) -> bool:
+        """Click Brave's client-side PoW 'Verify' button to acquire __Secure-token#brave-search-captcha."""
+        async with self._brave_pow_lock:
+            try:
+                btn = page.locator('button:has-text("Verify")').first
+                await btn.wait_for(state="visible", timeout=5000)
+                await btn.click()
+                await page.wait_for_selector(
+                    'div.snippet[data-type="web"], [data-type="web"], #results',
+                    state="attached",
+                    timeout=14000,
+                )
+                self._stats["pow_solves"] = int(self._stats.get("pow_solves", 0)) + 1
+                log.info("Solved Brave PoW verification challenge.")
+                return True
+            except Exception as exc:
+                log.warning("Brave PoW verification did not complete: %s", exc)
+                return False
+
     async def _scrape_brave_once(
         self,
         ctx: t.Any,
@@ -858,7 +905,18 @@ class BrowserWorker:
             try:
                 resp = await page.goto(target_url, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
                 http_status = resp.status if resp is not None else 0
-                if http_status in (403, 429, 503):
+                if http_status == 429:
+                    solved = await self._solve_brave_pow(page)
+                    if not solved:
+                        return {
+                            "engine": "brave",
+                            "status": "blocked",
+                            "route": route_name,
+                            "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                            "error": "HTTP 429 (PoW failed)",
+                            "results": [],
+                        }
+                elif http_status in (403, 503):
                     return {
                         "engine": "brave",
                         "status": "blocked",
@@ -876,6 +934,10 @@ class BrowserWorker:
                     )
 
                 raw = await page.evaluate(BRAVE_EXTRACT_JS)
+                if raw.get("hasCaptcha"):
+                    solved = await self._solve_brave_pow(page)
+                    if solved:
+                        raw = await page.evaluate(BRAVE_EXTRACT_JS)
             finally:
                 with contextlib.suppress(Exception):
                     await page.close()
