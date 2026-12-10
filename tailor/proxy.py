@@ -37,8 +37,25 @@ _DIRECT_FLASK_ENDPOINTS = frozenset(
     {
         "image_proxy",
         "favicon_proxy",
+        "autocompleter",
     }
 )
+
+# Public API / open-index hosts that never block datacenter IPs and benefit from low-latency direct routing
+_DIRECT_API_HOST_SUFFIXES = (
+    "wikipedia.org",
+    "wikidata.org",
+    "wikimedia.org",
+    "wiby.me",
+    "googleapis.com",
+)
+
+
+def _is_direct_api_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    if not host:
+        return False
+    return any(host == suf or host.endswith("." + suf) for suf in _DIRECT_API_HOST_SUFFIXES)
 
 
 def _parse_proxy_url(raw_url: str) -> tuple[bool, str, str, int, bool]:
@@ -334,7 +351,7 @@ def install_outbound_proxy() -> None:
             return orig_request(method, url, **kwargs)
 
         async def _wrapped_call_client(self: t.Any, stream: bool, method: str, url: str, **kwargs: t.Any):
-            direct = bool(kwargs.pop("_tailor_direct", False)) or bool(stream)
+            direct = bool(kwargs.pop("_tailor_direct", False)) or bool(stream) or _is_direct_api_url(url)
             use_proxy = _ENABLED and not direct and not self.proxies and not self.using_tor_proxy
             if not use_proxy or not is_proxy_healthy():
                 return await orig_call_client(self, stream, method, url, **kwargs)
