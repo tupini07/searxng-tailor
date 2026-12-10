@@ -8,6 +8,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import socket
 import ssl
 import threading
@@ -429,7 +430,7 @@ def _sanitize_sources(raw_results: t.Any, limit: int) -> list[dict[str, str]]:
             continue
         url = str(item.get("url") or "").strip()
         title = str(item.get("title") or "").strip()
-        if not url.startswith(("http://", "https://")) or not title or url in seen_urls:
+        if not url.startswith(("http://", "https://", "/tailor/goto?")) or not title or url in seen_urls:
             continue
         seen_urls.add(url)
         explicit_dom = str(item.get("domain") or "").strip().lower()

@@ -320,6 +320,53 @@ class BrowserSearchTests(unittest.TestCase):
         self.assertFalse(bs._is_safe_redirect_destination("https://www.google.com/goto?url=CAES123"))
         self.assertFalse(bs._is_safe_redirect_destination("https://search.brave.com/go/v1#tok"))
 
+    def test_quick_answer_sanitize_sources_and_messages_with_goto_links(self) -> None:
+        fake_flask = types.ModuleType("flask")
+        fake_babel = types.ModuleType("flask_babel")
+        fake_babel.gettext = lambda s: s
+        fake_searx = types.ModuleType("searx")
+        fake_plugins = types.ModuleType("searx.plugins")
+        fake_plugins.Plugin = object
+        fake_plugins.PluginInfo = object
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "flask": fake_flask,
+                "flask_babel": fake_babel,
+                "searx": fake_searx,
+                "searx.plugins": fake_plugins,
+            },
+        ):
+            import tailor.ai as tai
+
+            importlib.reload(tai)
+            sources = tai._sanitize_sources(
+                [
+                    {
+                        "title": "Battle The Old School RuneScape Bots On Chess.com!",
+                        "url": "https://example.invalid/tailor/goto?t=abc123",
+                        "domain": "www.chess.com",
+                        "snippet": "Chess.com and Jagex teamed up...",
+                        "published": "3 Nov 2025",
+                    },
+                    {
+                        "title": "RuneLite Plugin Hub - Chess",
+                        "url": "/tailor/goto?t=def456",
+                        "domain": "runelite.net",
+                        "snippet": "Play chess inside RuneLite.",
+                        "published": "",
+                    },
+                ],
+                limit=8,
+            )
+            self.assertEqual(len(sources), 2)
+            self.assertEqual(sources[0]["domain"], "chess.com")
+            self.assertEqual(sources[1]["domain"], "runelite.net")
+            msgs = tai._build_messages("osrs runelite chess", sources)
+            self.assertIn("URL: https://chess.com/", msgs[1]["content"])
+            self.assertIn("URL: https://runelite.net/", msgs[1]["content"])
+            self.assertNotIn("/tailor/goto?", msgs[1]["content"])
+
 
 if __name__ == "__main__":
     unittest.main()
