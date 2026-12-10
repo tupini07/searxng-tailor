@@ -161,6 +161,9 @@ def _parse_proxy_endpoint(raw_url: str) -> tuple[bool, str, str, int, bool]:
 
 
 _PROXY_CONFIGURED, _PROXY_SCHEME, _PROXY_HOST, _PROXY_PORT, _PROXY_AUTH = _parse_proxy_endpoint(OUTBOUND_PROXY)
+_PLAYWRIGHT_PROXY_SERVER = (
+    re.sub(r"^socks5h://", "socks5://", OUTBOUND_PROXY, flags=re.IGNORECASE) if _PROXY_CONFIGURED else ""
+)
 
 
 def _probe_proxy_sync(timeout: float = 1.2) -> bool:
@@ -592,7 +595,7 @@ class BrowserWorker:
                     ctx = await self._direct_browser.new_context(
                         locale="en-US",
                         viewport={"width": 1366, "height": 768},
-                        proxy={"server": OUTBOUND_PROXY},
+                        proxy={"server": _PLAYWRIGHT_PROXY_SERVER},
                     )
                     await self._install_context_defaults(ctx)
                     self._proxy_ctx = ctx
@@ -607,7 +610,7 @@ class BrowserWorker:
 
                 cm = AsyncCamoufox(
                     headless=True,
-                    proxy={"server": OUTBOUND_PROXY},
+                    proxy={"server": _PLAYWRIGHT_PROXY_SERVER},
                     geoip=False,
                     i_know_what_im_doing=True,
                 )
