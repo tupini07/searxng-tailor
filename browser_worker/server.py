@@ -1073,9 +1073,10 @@ class BrowserWorker:
         lang: str,
         route_name: str,
         category: str = "general",
+        enforce_rate: bool = True,
     ) -> dict[str, t.Any]:
         is_videos = category == "videos"
-        if not await self._acquire_rate_slot(
+        if enforce_rate and not await self._acquire_rate_slot(
             "google",
             min_interval_ms=GOOGLE_MIN_INTERVAL_MS,
             max_rpm=GOOGLE_MAX_RPM,
@@ -1093,7 +1094,7 @@ class BrowserWorker:
         hl = "en"
         if lang and lang not in ("all", "auto"):
             hl = lang.split("-")[0].lower()[:5] or "en"
-        params: dict[str, str] = {"q": query, "hl": hl, "num": "10"}
+        params: dict[str, str] = {"q": query, "hl": hl}
         if is_videos:
             params["udm"] = "7"
         if pageno > 1:
@@ -1105,10 +1106,9 @@ class BrowserWorker:
             params["safe"] = "active"
         elif safesearch == 1:
             params["safe"] = "medium"
-        else:
-            params["safe"] = "off"
 
         target_url = f"https://www.google.com/search?{urlencode(params)}"
+        extract_script = GOOGLE_VIDEO_EXTRACT_JS if is_videos else GOOGLE_EXTRACT_JS
         async with self._page_sem:
             page = await ctx.new_page()
             try:
@@ -1135,10 +1135,14 @@ class BrowserWorker:
                     await page.wait_for_selector(
                         "#rso h3, #search h3, #captcha-form, #topstuff",
                         state="attached",
-                        timeout=3800,
+                        timeout=4200,
                     )
 
-                raw = await page.evaluate(GOOGLE_VIDEO_EXTRACT_JS if is_videos else GOOGLE_EXTRACT_JS)
+                try:
+                    raw = await page.evaluate(extract_script)
+                except Exception:
+                    await page.wait_for_load_state("domcontentloaded", timeout=4000)
+                    raw = await page.evaluate(extract_script)
             finally:
                 with contextlib.suppress(Exception):
                     await page.close()
@@ -1405,7 +1409,7 @@ class BrowserWorker:
         now = time.monotonic()
         direct_in_cooldown = now < self._direct_cooldown_until.get(cd_key, 0.0)
 
-        async def _call(ctx: t.Any, route_name: str) -> dict[str, t.Any]:
+        async def _call(ctx: t.Any, route_name: str, *, enforce_rate: bool = True) -> dict[str, t.Any]:
             if engine == "google":
                 return await self._scrape_google_once(
                     ctx,
@@ -1416,6 +1420,7 @@ class BrowserWorker:
                     lang=lang,
                     route_name=route_name,
                     category=category,
+                    enforce_rate=enforce_rate,
                 )
             return await self._scrape_brave_once(
                 ctx,
@@ -1425,6 +1430,7 @@ class BrowserWorker:
                 safesearch=safesearch,
                 route_name=route_name,
                 category=category,
+                enforce_rate=enforce_rate,
             )
 
         # 1. Try VPS Direct first unless Direct is currently in post-CAPTCHA cooldown
@@ -1473,7 +1479,7 @@ class BrowserWorker:
                 proxy_ctx = await self._ensure_proxy_context()
                 if proxy_ctx is not None:
                     self._proxy_searches += 1
-                    proxy_res = await _call(proxy_ctx, "proxy")
+                    proxy_res = await _call(proxy_ctx, "proxy", enforce_rate=(res is None))
                     if proxy_res["status"] in ("ok", "throttled"):
                         if proxy_res["status"] == "ok":
                             self._stats["proxy_fallbacks"] += 1

@@ -945,8 +945,9 @@ def on_post_search(request: t.Any, search: t.Any) -> None:
         else:
             any_failed = True
             engine_items[eng_name] = []
+            err_label = "CAPTCHA" if st == "blocked" else ("too many requests" if st == "throttled" else "access denied")
             with contextlib.suppress(Exception):
-                rc.add_unresponsive_engine(_sxng_label(eng_name), str(info.get("error") or st))
+                rc.add_unresponsive_engine(_sxng_label(eng_name), err_label)
 
     _align_cross_engine_display_urls(engine_items)
 
